@@ -1465,7 +1465,7 @@ fun MainScreen() {
         }
     }
 
-    if (settings.seasonalEffect && isWinterMonth && !isPreloading) {
+    if (settings.seasonalEffect && isWinterMonth && !isPreloading && activeArt == null) {
         WinterSnowOverlay(
             darkMode = darkMode,
             dockBounds = dockBounds
