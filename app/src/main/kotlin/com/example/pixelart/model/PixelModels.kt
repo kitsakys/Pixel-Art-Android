@@ -138,6 +138,10 @@ object PixelPreviewCache {
         for (k in keys) thumbCache.remove(k)
     }
 
+    fun clearAll() {
+        thumbCache.evictAll()
+    }
+
     fun getOrBuildPreview(entry: ArtEntry, colored: Boolean): ImageBitmap {
         val key = "${entry.id}:$colored"
         thumbCache.get(key)?.let { return it }

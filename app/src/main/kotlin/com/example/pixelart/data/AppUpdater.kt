@@ -12,7 +12,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
-import java.net.Proxy
 import java.net.URL
 
 data class AppUpdateInfo(
@@ -50,9 +49,11 @@ object AppUpdater {
                 var conn: HttpURLConnection? = null
                 try {
                     val url = URL("$VERSION_URL?t=${System.currentTimeMillis()}")
-                    conn = (url.openConnection(Proxy.NO_PROXY) as HttpURLConnection).apply {
-                        connectTimeout = 4500
-                        readTimeout = 4500
+                    conn = (url.openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 6000
+                        readTimeout = 6000
+                        useCaches = false
+                        setRequestProperty("Connection", "close")
                     }
                     if (conn.responseCode != 200) {
                         return@withContext UpdateCheckResult.Error("Ошибка сервера: HTTP ${conn.responseCode}")
@@ -63,7 +64,7 @@ object AppUpdater {
                         versionCode = obj.optInt("versionCode", 0),
                         versionName = obj.optString("versionName", ""),
                         apkUrl = obj.optString("apkUrl", ""),
-                        notes = obj.optString("notes", "")
+                        notes = obj.optString("notes", obj.optString("changelog", ""))
                     )
                     if (remote.versionCode > currentVersionCode(context) && remote.apkUrl.isNotBlank()) {
                         UpdateCheckResult.Available(remote)
@@ -90,25 +91,34 @@ object AppUpdater {
             val dir = File(context.cacheDir, "updates").apply { mkdirs() }
             val outFile = File(dir, "PixelArt.apk")
             val url = URL(apkUrl)
-            conn = (url.openConnection(Proxy.NO_PROXY) as HttpURLConnection).apply {
-                connectTimeout = 12000
+            conn = (url.openConnection() as HttpURLConnection).apply {
+                connectTimeout = 10000
                 readTimeout = 30000
+                useCaches = false
+                setRequestProperty("Accept-Encoding", "identity")
+                setRequestProperty("Connection", "close")
             }
             if (conn.responseCode != 200) return@withContext null
-            val total = conn.contentLength.takeIf { it > 0 } ?: -1
-            conn.inputStream.use { input ->
-                outFile.outputStream().use { output ->
-                    val buf = ByteArray(16 * 1024)
+            val total = conn.contentLengthLong.takeIf { it > 0L } ?: -1L
+            conn.inputStream.buffered(64 * 1024).use { input ->
+                outFile.outputStream().buffered(64 * 1024).use { output ->
+                    val buf = ByteArray(64 * 1024)
                     var readTotal = 0L
+                    var lastReportMs = 0L
                     while (true) {
                         val n = input.read(buf)
                         if (n <= 0) break
                         output.write(buf, 0, n)
                         readTotal += n
-                        if (total > 0) {
-                            onProgress((readTotal.toFloat() / total).coerceIn(0f, 1f))
+                        if (total > 0L) {
+                            val now = System.currentTimeMillis()
+                            if (now - lastReportMs >= 80L || readTotal >= total) {
+                                lastReportMs = now
+                                onProgress((readTotal.toFloat() / total).coerceIn(0f, 1f))
+                            }
                         }
                     }
+                    output.flush()
                 }
             }
             outFile

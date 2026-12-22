@@ -3,9 +3,18 @@ package com.example.pixelart.ui
 import android.graphics.Bitmap
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -31,6 +40,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -53,6 +63,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -64,6 +75,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -77,10 +89,15 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.example.pixelart.R
 import com.example.pixelart.audio.PixelSoundEngine
+import com.example.pixelart.ui.theme.CraftPalette
+import com.example.pixelart.ui.theme.craftCardChrome
 import com.example.pixelart.data.AppSettings
 import com.example.pixelart.data.PixelRepository
 import com.example.pixelart.model.DecodedArt
 import com.example.pixelart.model.PixelPreviewCache
+import android.content.Intent
+import androidx.core.content.FileProvider
+import java.io.File
 import com.example.pixelart.model.RleDecoder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -96,6 +113,7 @@ fun PixelCanvasScreen(
     art: DecodedArt,
     repo: PixelRepository,
     settings: AppSettings = AppSettings(),
+    darkMode: Boolean = false,
     onSettingsChange: (AppSettings) -> Unit = {},
     onBack: () -> Unit,
     onCompleted: () -> Unit
@@ -160,8 +178,10 @@ fun PixelCanvasScreen(
 
     var selectedColor by remember(art) { mutableIntStateOf(firstUncompletedColor()) }
     var showCompletion by remember { mutableStateOf(false) }
+    var showConfetti by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var gotDailyReward by remember { mutableStateOf(false) }
+    val paintOrder = remember(art) { ArrayList<Int>(totalCells.coerceAtLeast(16)) }
 
     val activeHighlightArgb = 0xFF9AA3B2.toInt()
     val pixelBuffer = remember(art) { IntArray(art.cols * art.rows) }
@@ -198,12 +218,29 @@ fun PixelCanvasScreen(
     val currentOnCompleted by rememberUpdatedState(onCompleted)
     val pulseStroke = remember { Stroke(width = 4f) }
 
+    fun minFitScale(size: IntSize): Float {
+        if (size.width <= 1 || size.height <= 1) return 0.5f
+        val gridW = art.cols * baseCell
+        val gridH = art.rows * baseCell
+        return min((size.width * 0.88f) / gridW, (size.height * 0.88f) / gridH).coerceIn(0.05f, 3.0f)
+    }
+
+    fun clampOffsets(nx: Float, ny: Float, s: Float): Pair<Float, Float> {
+        if (canvasSize.width <= 1 || canvasSize.height <= 1) return nx to ny
+        val bw = art.cols * baseCell * s
+        val bh = art.rows * baseCell * s
+        val minOx = minOf((canvasSize.width - bw) / 2f, canvasSize.width * 0.25f - bw)
+        val maxOx = maxOf((canvasSize.width - bw) / 2f, canvasSize.width * 0.75f)
+        val minOy = minOf((canvasSize.height - bh) / 2f, canvasSize.height * 0.25f - bh)
+        val maxOy = maxOf((canvasSize.height - bh) / 2f, canvasSize.height * 0.75f)
+        return nx.coerceIn(minOx, maxOx) to ny.coerceIn(minOy, maxOy)
+    }
+
     fun resetCamera(size: IntSize) {
         if (size.width <= 1 || size.height <= 1) return
         val gridW = art.cols * baseCell
         val gridH = art.rows * baseCell
-        val fit = min((size.width * 0.88f) / gridW, (size.height * 0.88f) / gridH)
-        scale = fit.coerceIn(0.05f, 3.0f)
+        scale = minFitScale(size)
         offsetX = (size.width - gridW * scale) / 2f
         offsetY = (size.height - gridH * scale) / 2f
     }
@@ -252,6 +289,9 @@ fun PixelCanvasScreen(
         PixelPreviewCache.invalidatePreview(art.entry.id)
         scope.launch(Dispatchers.IO) {
             repo.saveProgress(art.entry.id, snap, completed, hasPainted, pctVal)
+            if (paintOrder.isNotEmpty()) {
+                repo.addPixelsPainted(paintOrder.size)
+            }
             withContext(Dispatchers.Main) {
                 onBack()
             }
@@ -272,12 +312,31 @@ fun PixelCanvasScreen(
         }
         val completed = totalCells > 0 && doneCells >= totalCells
         persistNow(completed)
-        if (completed && !showCompletion) {
+        if (completed && !showCompletion && !showConfetti) {
             if (currentSettings.haptics) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
             PixelSoundEngine.playComplete(currentSettings.sound)
             gotDailyReward = repo.grantDailyReward(art.entry.id)
             currentOnCompleted()
-            showCompletion = true
+            showConfetti = true
+            scope.launch {
+                val targetScale = minFitScale(canvasSize)
+                val targetOx = (canvasSize.width - art.cols * baseCell * targetScale) / 2f
+                val targetOy = (canvasSize.height - art.rows * baseCell * targetScale) / 2f
+                val sAnim = Animatable(scale)
+                val xAnim = Animatable(offsetX)
+                val yAnim = Animatable(offsetY)
+                val startS = scale
+                val startX = offsetX
+                val startY = offsetY
+                val prog = Animatable(0f)
+                prog.animateTo(1f, tween(450)) {
+                    val t = value
+                    scale = startS + (targetScale - startS) * t
+                    offsetX = startX + (targetOx - startX) * t
+                    offsetY = startY + (targetOy - startY) * t
+                }
+                showCompletion = true
+            }
         }
         refreshBitmap()
     }
@@ -292,6 +351,7 @@ fun PixelCanvasScreen(
                     val idx = nr * art.cols + nc
                     if (!filled[idx] && art.grid[idx] == selectedColor) {
                         filled[idx] = true
+                        paintOrder.add(idx)
                         colorDone[selectedColor]++
                         doneCells++
                         canvasBitmap.setPixel(nc, nr, art.colors[selectedColor])
@@ -333,6 +393,7 @@ fun PixelCanvasScreen(
             val cur = queue.removeFirst()
             if (filled[cur] || art.grid[cur] != target) continue
             filled[cur] = true
+            paintOrder.add(cur)
             colorDone[target]++
             doneCells++
             val cr = cur / art.cols
@@ -384,6 +445,7 @@ fun PixelCanvasScreen(
         for (idx in targets) {
             val v = art.grid[idx]
             filled[idx] = true
+            paintOrder.add(idx)
             colorDone[v]++
             doneCells++
             canvasBitmap.setPixel(idx % art.cols, idx / art.cols, art.colors[v])
@@ -435,50 +497,67 @@ fun PixelCanvasScreen(
         }
     }
 
+    val panelBg = CraftPalette.card(darkMode)
+    val panelBtnBg = CraftPalette.well(darkMode)
+    val panelTextCol = if (darkMode) Color(0xFFFFF3E6) else CraftPalette.LightInk
+    val canvasOuterBg = Color.White
+    val overallPct = if (totalCells > 0) ((doneCells * 100) / totalCells).coerceIn(0, 100) else 0
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFFF8F9FE))
+            .background(canvasOuterBg)
             .navigationBarsPadding()
     ) {
-        // Clean light Top Bar: Back + Title + Settings gear (no progress bar)
-        Row(
+        // Top Bar: Tactile Craft Back + Title & % + Settings + 3dp Berry Progress Strip (canvas stays pure white!)
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color.White)
+                .background(panelBg)
                 .statusBarsPadding()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Surface(
-                shape = CircleShape,
-                color = Color(0xFFF3F4F6),
+            Row(
                 modifier = Modifier
-                    .size(38.dp)
-                    .clickable { exitScreen() }
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Text("‹", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color(0xFF1F2937))
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .craftCardChrome(darkMode, corner = 12.dp, bg = panelBtnBg, borderWidth = 1.8.dp, shadowOffset = 2.dp)
+                        .clickable { exitScreen() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("◀", fontSize = 14.sp, fontWeight = FontWeight.Black, color = panelTextCol)
                 }
-            }
-            Text(
-                text = art.entry.title,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Bold,
-                color = Color(0xFF18181B),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f).padding(horizontal = 12.dp)
-            )
-            Surface(
-                shape = CircleShape,
-                color = Color(0xFFF3F4F6),
-                modifier = Modifier
-                    .size(38.dp)
-                    .clickable { showSettings = true }
-            ) {
-                Box(contentAlignment = Alignment.Center) {
+                Column(
+                    modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = art.entry.title,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Black,
+                        color = panelTextCol,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "$overallPct% готово",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = CraftPalette.Berry
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .craftCardChrome(darkMode, corner = 12.dp, bg = panelBtnBg, borderWidth = 1.8.dp, shadowOffset = 2.dp)
+                        .clickable { showSettings = true },
+                    contentAlignment = Alignment.Center
+                ) {
                     Image(
                         bitmap = ImageBitmap.imageResource(R.drawable.icon_settings),
                         contentDescription = "Настройки",
@@ -487,13 +566,27 @@ fun PixelCanvasScreen(
                     )
                 }
             }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(3.dp)
+                    .background(CraftPalette.ink(darkMode).copy(alpha = 0.16f))
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(overallPct / 100f)
+                        .height(3.dp)
+                        .background(CraftPalette.Berry)
+                )
+            }
         }
 
-        // Main Interactive Canvas (single-Bitmap GPU-fast rendering)
+        // Main Interactive Canvas (single-Bitmap GPU-fast rendering, clipped so it never bleeds over TopBar)
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                .clipToBounds()
                 .onSizeChanged {
                     canvasSize = it
                     if (!cameraInitialized && it.width > 1 && it.height > 1) {
@@ -551,10 +644,15 @@ fun PixelCanvasScreen(
                                     if (zoom != 1f || pan != Offset.Zero) {
                                         val centroid = event.calculateCentroid(useCurrent = true)
                                         if (centroid != Offset.Unspecified) {
-                                            val newScale = (scale * zoom).coerceIn(0.05f, 8f)
+                                            val minS = minFitScale(canvasSize)
+                                            val maxS = maxOf(minS * 5.5f, 3.2f)
+                                            val newScale = (scale * zoom).coerceIn(minS, maxS)
                                             val ratio = newScale / scale
-                                            offsetX = centroid.x - (centroid.x - offsetX) * ratio + pan.x
-                                            offsetY = centroid.y - (centroid.y - offsetY) * ratio + pan.y
+                                            val nx = centroid.x - (centroid.x - offsetX) * ratio + pan.x
+                                            val ny = centroid.y - (centroid.y - offsetY) * ratio + pan.y
+                                            val (cx, cy) = clampOffsets(nx, ny, newScale)
+                                            offsetX = cx
+                                            offsetY = cy
                                             scale = newScale
                                         }
                                     }
@@ -589,8 +687,9 @@ fun PixelCanvasScreen(
                                         }
                                     } else {
                                         val pan = event.calculatePan()
-                                        offsetX += pan.x
-                                        offsetY += pan.y
+                                        val (cx, cy) = clampOffsets(offsetX + pan.x, offsetY + pan.y, scale)
+                                        offsetX = cx
+                                        offsetY = cy
                                     }
                                     ch.consume()
                                 }
@@ -691,8 +790,17 @@ fun PixelCanvasScreen(
             }
         }
 
-        // Bottom Circular Numbered Color Palette (matching reference screenshot #5!)
-        Surface(color = Color.White, shadowElevation = 8.dp) {
+        // Bottom Circular Numbered Color Palette with Per-Color Progress Rings
+        val remainingColors = remember(art, paintTick) {
+            art.colors.indices.filter { !isColorDone(it) }
+        }
+        Column(modifier = Modifier.fillMaxWidth().background(panelBg)) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.8.dp)
+                    .background(CraftPalette.ink(darkMode).copy(alpha = if (darkMode) 0.35f else 0.85f))
+            )
             LazyRow(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -701,33 +809,141 @@ fun PixelCanvasScreen(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                items(art.colors.size) { idx ->
+                items(remainingColors, key = { it }) { idx ->
                     val argb = art.colors[idx]
-                    val done = isColorDone(idx)
                     val active = idx == selectedColor
                     val light = RleDecoder.isLightColor(argb)
                     val textCol = if (light) Color(0xFF18181B) else Color.White
+                    val cTotal = colorTotal.getOrNull(idx) ?: 1
+                    val cDone = colorDone.getOrNull(idx) ?: 0
+                    val ringSweep = ((cDone.toFloat() / cTotal.coerceAtLeast(1)) * 360f).coerceIn(0f, 360f)
+                    val swatchScale by animateFloatAsState(
+                        targetValue = if (active) 1.12f else 1f,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                            stiffness = Spring.StiffnessMedium
+                        ),
+                        label = "swatchScale"
+                    )
+                    val swatchSize by animateDpAsState(
+                        targetValue = if (active) 50.dp else 42.dp,
+                        animationSpec = tween(180),
+                        label = "swatchSize"
+                    )
 
                     Box(
                         modifier = Modifier
-                            .size(if (active) 48.dp else 42.dp)
-                            .clip(CircleShape)
-                            .background(Color(argb).copy(alpha = if (done) 0.35f else 1f))
-                            .border(
-                                width = if (active) 3.dp else 1.dp,
-                                color = if (active) Color(0xFF7C3AED) else Color.Black.copy(alpha = 0.14f),
-                                shape = CircleShape
+                            .animateItem(
+                                fadeInSpec = tween(180),
+                                fadeOutSpec = tween(180),
+                                placementSpec = spring(
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                    stiffness = Spring.StiffnessMediumLow
+                                )
                             )
+                            .padding(horizontal = 2.dp)
+                            .scale(swatchScale)
+                            .size(swatchSize)
                             .clickable { selectedColor = idx },
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = if (done) "✓" else "${idx + 1}",
-                            color = textCol,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = if (active) 16.sp else 14.sp
-                        )
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val strokeW = if (active) 3.5.dp.toPx() else 2.2.dp.toPx()
+                            val pad = strokeW / 2f
+                            val arcSize = androidx.compose.ui.geometry.Size(size.width - strokeW, size.height - strokeW)
+                            // Track ring
+                            drawArc(
+                                color = CraftPalette.ink(darkMode).copy(alpha = if (active) 0.25f else 0.14f),
+                                startAngle = 0f,
+                                sweepAngle = 360f,
+                                useCenter = false,
+                                topLeft = Offset(pad, pad),
+                                size = arcSize,
+                                style = androidx.compose.ui.graphics.drawscope.Stroke(width = strokeW)
+                            )
+                            // Progress ring
+                            if (ringSweep > 1f) {
+                                drawArc(
+                                    color = CraftPalette.Berry,
+                                    startAngle = -90f,
+                                    sweepAngle = ringSweep,
+                                    useCenter = false,
+                                    topLeft = Offset(pad, pad),
+                                    size = arcSize,
+                                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = strokeW)
+                                )
+                            } else if (active) {
+                                drawArc(
+                                    color = CraftPalette.Berry,
+                                    startAngle = 0f,
+                                    sweepAngle = 360f,
+                                    useCenter = false,
+                                    topLeft = Offset(pad, pad),
+                                    size = arcSize,
+                                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = strokeW)
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(4.dp)
+                                .clip(CircleShape)
+                                .background(Color(argb))
+                                .border(1.2.dp, CraftPalette.ink(darkMode).copy(alpha = 0.28f), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "${idx + 1}",
+                                color = textCol,
+                                fontWeight = FontWeight.Black,
+                                fontSize = if (active) 16.sp else 14.sp
+                            )
+                        }
                     }
+                }
+            }
+        }
+    }
+
+    if (showConfetti) {
+        val confettiProgress = remember { Animatable(0f) }
+        val particles = remember {
+            val cols = listOf(
+                Color(0xFF7C3AED), Color(0xFFEC4899), Color(0xFFFACC15),
+                Color(0xFF10B981), Color(0xFF38BDF8), Color(0xFFFB923C)
+            )
+            List(55) { i ->
+                listOf(
+                    ((i * 73) % 100) / 100f,
+                    ((i * 37) % 40) / 100f,
+                    0.55f + ((i * 19) % 50) / 100f,
+                    (((i * 29) % 20) - 10) / 100f,
+                    cols[i % cols.size]
+                )
+            }
+        }
+        LaunchedEffect(showConfetti) {
+            confettiProgress.snapTo(0f)
+            confettiProgress.animateTo(1f, tween(2800))
+            showConfetti = false
+        }
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val t = confettiProgress.value
+            for (p in particles) {
+                val x0 = p[0] as Float
+                val y0 = p[1] as Float
+                val speed = p[2] as Float
+                val drift = p[3] as Float
+                val col = p[4] as Color
+                val px = (x0 + drift * t) * size.width
+                val py = (y0 - 0.1f + speed * 1.3f * t) * size.height
+                if (py in 0f..size.height) {
+                    drawRect(
+                        color = col.copy(alpha = (1f - t * 0.7f).coerceIn(0f, 1f)),
+                        topLeft = Offset(px, py),
+                        size = Size(14f, 14f)
+                    )
                 }
             }
         }
@@ -735,6 +951,9 @@ fun PixelCanvasScreen(
 
     if (showCompletion) {
         val popScale = remember { Animatable(0.75f) }
+        var playingTimelapse by remember { mutableStateOf(false) }
+        var previewBmp by remember { mutableStateOf(imageBitmap) }
+
         LaunchedEffect(Unit) {
             popScale.animateTo(
                 1f,
@@ -744,10 +963,56 @@ fun PixelCanvasScreen(
                 )
             )
         }
+
+        LaunchedEffect(playingTimelapse) {
+            if (!playingTimelapse) {
+                previewBmp = imageBitmap
+                return@LaunchedEffect
+            }
+            val fullOrder = if (paintOrder.size >= totalCells) {
+                paintOrder.toList()
+            } else {
+                val seen = paintOrder.toHashSet()
+                val rest = art.grid.indices.filter { art.grid[it] >= 0 && !seen.contains(it) }
+                paintOrder + rest
+            }
+            val tlBmp = Bitmap.createBitmap(art.cols, art.rows, Bitmap.Config.ARGB_8888)
+            val px = IntArray(art.cols * art.rows) { i ->
+                val v = art.grid[i]
+                if (v < 0 || v >= art.colors.size) android.graphics.Color.TRANSPARENT else art.grayColors[v]
+            }
+            tlBmp.setPixels(px, 0, art.cols, 0, 0, art.cols, art.rows)
+            previewBmp = tlBmp.asImageBitmap()
+
+            val batch = maxOf(1, fullOrder.size / 60)
+            var count = 0
+            for (idx in fullOrder) {
+                val v = art.grid[idx]
+                if (v in art.colors.indices) {
+                    px[idx] = art.colors[v]
+                    count++
+                    if (count % batch == 0) {
+                        tlBmp.setPixels(px, 0, art.cols, 0, 0, art.cols, art.rows)
+                        previewBmp = tlBmp.asImageBitmap()
+                        delay(35)
+                    }
+                }
+            }
+            tlBmp.setPixels(px, 0, art.cols, 0, 0, art.cols, art.rows)
+            previewBmp = tlBmp.asImageBitmap()
+            playingTimelapse = false
+        }
+
         Dialog(onDismissRequest = { showCompletion = false }) {
+            val dlgBg = if (darkMode) Color(0xFF252834) else Color.White
+            val dlgTitleCol = if (darkMode) Color(0xFFF1F5F9) else Color(0xFF18181B)
+            val dlgPreviewBg = if (darkMode) Color(0xFF313545) else Color(0xFFF8F7FC)
+            val dlgSaveBg = if (darkMode) Color(0xFF8B5CF6) else Color(0xFF7C3AED)
+            val dlgLibBg = if (darkMode) Color(0xFF4F46E5) else MaterialTheme.colorScheme.secondary
+            val dlgOutlineCol = if (darkMode) Color(0xFFE2E8F0) else MaterialTheme.colorScheme.primary
             Surface(
                 shape = RoundedCornerShape(24.dp),
-                color = Color.White,
+                color = dlgBg,
                 shadowElevation = 10.dp,
                 modifier = Modifier.scale(popScale.value)
             ) {
@@ -755,42 +1020,78 @@ fun PixelCanvasScreen(
                     modifier = Modifier.padding(22.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Text("ГОТОВО!", color = Color(0xFF10B981), fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
-                    Spacer(Modifier.height(6.dp))
-                    Text("Картина раскрашена!", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Surface(color = if (darkMode) Color(0xFF0D9488) else Color(0xFF10B981), shape = RoundedCornerShape(999.dp)) {
+                        Text(
+                            "✨ ГОТОВО! ✨",
+                            color = Color.White,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 11.sp,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text("Картина раскрашена!", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = dlgTitleCol)
                     if (gotDailyReward) {
                         Spacer(Modifier.height(8.dp))
-                        Surface(color = Color(0x2210B981), shape = RoundedCornerShape(12.dp)) {
+                        Surface(color = if (darkMode) Color(0x3314B8A6) else Color(0x2210B981), shape = RoundedCornerShape(12.dp)) {
                             Text(
                                 "Награда дня: +1 Поиск +1 Заливка +1 Бомба",
-                                color = Color(0xFF059669),
+                                color = if (darkMode) Color(0xFF5EEAD4) else Color(0xFF059669),
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 12.sp,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                             )
                         }
                     }
-                    Spacer(Modifier.height(14.dp))
-                    Button(
-                        onClick = {
-                            scope.launch {
-                                val ok = repo.savePngToGallery(art)
-                                Toast.makeText(
-                                    context,
-                                    if (ok) "Сохранено в Галерею (Pictures/PixelArt)" else "Не удалось сохранить",
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth()
+                    Spacer(Modifier.height(12.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(168.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(dlgPreviewBg)
+                            .padding(10.dp),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Text("Сохранить в Галерею")
+                        Image(
+                            bitmap = previewBmp,
+                            contentDescription = art.entry.title,
+                            contentScale = ContentScale.Fit,
+                            filterQuality = FilterQuality.None,
+                            modifier = Modifier.fillMaxSize()
+                        )
                     }
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(14.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            onClick = { playingTimelapse = !playingTimelapse },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(if (playingTimelapse) "Стоп" else "▶ Таймлапс", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = dlgOutlineCol, maxLines = 1, softWrap = false)
+                        }
+                        Button(
+                            onClick = {
+                                scope.launch {
+                                    val ok = repo.savePngToGallery(art)
+                                    Toast.makeText(
+                                        context,
+                                        if (ok) "Сохранено в Галерею" else "Не удалось сохранить",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = dlgSaveBg, contentColor = Color.White),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Сохранить", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         OutlinedButton(
                             onClick = {
                                 showCompletion = false
+                                playingTimelapse = false
+                                paintOrder.clear()
                                 for (i in filled.indices) {
                                     filled[i] = art.grid[i] < 0
                                 }
@@ -801,17 +1102,17 @@ fun PixelCanvasScreen(
                             },
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text("Заново")
+                            Text("Заново", fontSize = 12.sp, color = dlgOutlineCol, maxLines = 1, softWrap = false)
                         }
                         Button(
                             onClick = {
                                 showCompletion = false
-                                onBack()
+                                exitScreen()
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary),
+                            colors = ButtonDefaults.buttonColors(containerColor = dlgLibBg, contentColor = Color.White),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text("Ещё арты")
+                            Text("В библиотеку", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -820,15 +1121,15 @@ fun PixelCanvasScreen(
     }
     if (showSettings) {
         Dialog(onDismissRequest = { showSettings = false }) {
-            Surface(shape = RoundedCornerShape(24.dp), color = Color.White, shadowElevation = 10.dp) {
+            Surface(shape = RoundedCornerShape(24.dp), color = panelBg, shadowElevation = 10.dp) {
                 Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("Настройки игры", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = Color(0xFF18181B))
+                    Text("Настройки игры", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = panelTextCol)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Звуковые эффекты", fontWeight = FontWeight.SemiBold, color = Color(0xFF18181B), modifier = Modifier.weight(1f).padding(end = 12.dp))
+                        Text("Звуковые эффекты", fontWeight = FontWeight.SemiBold, color = panelTextCol, modifier = Modifier.weight(1f).padding(end = 12.dp))
                         Switch(checked = settings.sound, onCheckedChange = { v -> onSettingsChange(settings.copy(sound = v)) })
                     }
                     Row(
@@ -836,7 +1137,45 @@ fun PixelCanvasScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Виброотклик", fontWeight = FontWeight.SemiBold, color = Color(0xFF18181B), modifier = Modifier.weight(1f).padding(end = 12.dp))
+                        Text("Фоновая музыка", fontWeight = FontWeight.SemiBold, color = panelTextCol, modifier = Modifier.weight(1f).padding(end = 12.dp))
+                        Switch(checked = settings.musicEnabled, onCheckedChange = { v ->
+                            onSettingsChange(settings.copy(musicEnabled = v))
+                            PixelSoundEngine.configureMusic(v, settings.musicTrack)
+                        })
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        val tracks = listOf(1 to "Lo-Fi", 2 to "Пианино", 3 to "Релакс")
+                        for ((tid, tLabel) in tracks) {
+                            val sel = settings.musicEnabled && settings.musicTrack == tid
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (sel) Color(0xFF7C3AED) else panelBtnBg,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable {
+                                        onSettingsChange(settings.copy(musicEnabled = true, musicTrack = tid))
+                                        PixelSoundEngine.configureMusic(true, tid)
+                                    }
+                            ) {
+                                Text(
+                                    text = tLabel,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (sel) Color.White else panelTextCol,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                )
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Виброотклик", fontWeight = FontWeight.SemiBold, color = panelTextCol, modifier = Modifier.weight(1f).padding(end = 12.dp))
                         Switch(checked = settings.haptics, onCheckedChange = { v -> onSettingsChange(settings.copy(haptics = v)) })
                     }
                     Row(
@@ -844,7 +1183,7 @@ fun PixelCanvasScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Авто-переключение цвета", fontWeight = FontWeight.SemiBold, color = Color(0xFF18181B), modifier = Modifier.weight(1f).padding(end = 12.dp))
+                        Text("Авто-переключение цвета", fontWeight = FontWeight.SemiBold, color = panelTextCol, modifier = Modifier.weight(1f).padding(end = 12.dp))
                         Switch(checked = settings.autoNext, onCheckedChange = { v -> onSettingsChange(settings.copy(autoNext = v)) })
                     }
                     Button(onClick = { showSettings = false }, modifier = Modifier.fillMaxWidth()) {
@@ -863,35 +1202,35 @@ private fun CircularSpellButton(
     active: Boolean,
     onClick: () -> Unit
 ) {
-    Box(modifier = Modifier.size(56.dp)) {
-        Surface(
-            shape = CircleShape,
-            color = if (active) Color(0xFFEDE9FE) else Color.White,
-            shadowElevation = 4.dp,
+    Box(modifier = Modifier.size(58.dp)) {
+        Box(
             modifier = Modifier
                 .size(52.dp)
                 .align(Alignment.BottomEnd)
-                .border(
-                    width = if (active) 2.5.dp else 1.5.dp,
-                    color = if (active) Color(0xFF7C3AED) else Color(0xFFD8B4FE),
-                    shape = CircleShape
+                .craftCardChrome(
+                    dark = false,
+                    corner = 26.dp,
+                    bg = if (active) CraftPalette.Honey else Color.White,
+                    borderWidth = if (active) 2.4.dp else 2.dp,
+                    shadowOffset = 2.5.dp
                 )
-                .clickable(onClick = onClick)
+                .clickable(onClick = onClick),
+            contentAlignment = Alignment.Center
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                Image(
-                    bitmap = ImageBitmap.imageResource(iconRes),
-                    contentDescription = null,
-                    filterQuality = FilterQuality.None,
-                    modifier = Modifier.size(28.dp)
-                )
-            }
+            Image(
+                bitmap = ImageBitmap.imageResource(iconRes),
+                contentDescription = null,
+                filterQuality = FilterQuality.None,
+                alpha = if (count > 0) 1f else 0.45f,
+                modifier = Modifier.size(28.dp)
+            )
         }
         Surface(
             shape = CircleShape,
-            color = Color(0xFF7C3AED),
+            color = CraftPalette.Berry,
+            border = androidx.compose.foundation.BorderStroke(1.5.dp, CraftPalette.LightInk),
             modifier = Modifier
-                .size(22.dp)
+                .size(23.dp)
                 .align(Alignment.TopStart)
                 .offset(x = 0.dp, y = 0.dp)
         ) {
@@ -900,7 +1239,7 @@ private fun CircularSpellButton(
                     text = "$count",
                     color = Color.White,
                     fontSize = 11.sp,
-                    fontWeight = FontWeight.ExtraBold
+                    fontWeight = FontWeight.Black
                 )
             }
         }

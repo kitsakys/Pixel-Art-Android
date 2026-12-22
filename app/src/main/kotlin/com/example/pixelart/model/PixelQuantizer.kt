@@ -1,12 +1,55 @@
 package com.example.pixelart.model
 
 import android.graphics.Bitmap
-import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
 object PixelQuantizer {
+    private class ColorBox(val indices: IntArray, val r: IntArray, val g: IntArray, val b: IntArray) {
+        var minR = 255; var maxR = 0
+        var minG = 255; var maxG = 0
+        var minB = 255; var maxB = 0
+
+        init {
+            for (idx in indices) {
+                val rv = r[idx]; val gv = g[idx]; val bv = b[idx]
+                if (rv < minR) minR = rv; if (rv > maxR) maxR = rv
+                if (gv < minG) minG = gv; if (gv > maxG) maxG = gv
+                if (bv < minB) minB = bv; if (bv > maxB) maxB = bv
+            }
+        }
+
+        fun span(): Int = maxOf(maxR - minR, maxG - minG, maxB - minB)
+
+        fun avgRgb(): Triple<Int, Int, Int> {
+            var sr = 0L; var sg = 0L; var sb = 0L
+            for (idx in indices) {
+                sr += r[idx]; sg += g[idx]; sb += b[idx]
+            }
+            val n = indices.size.coerceAtLeast(1)
+            return Triple((sr / n).toInt(), (sg / n).toInt(), (sb / n).toInt())
+        }
+
+        fun split(): Pair<ColorBox, ColorBox>? {
+            if (indices.size < 2) return null
+            val dr = maxR - minR
+            val dg = maxG - minG
+            val db = maxB - minB
+            val sorted = indices.sortedBy { idx ->
+                when {
+                    dr >= dg && dr >= db -> r[idx]
+                    dg >= dr && dg >= db -> g[idx]
+                    else -> b[idx]
+                }
+            }
+            val mid = sorted.size / 2
+            val left = sorted.subList(0, mid).toIntArray()
+            val right = sorted.subList(mid, sorted.size).toIntArray()
+            return ColorBox(left, r, g, b) to ColorBox(right, r, g, b)
+        }
+    }
+
     fun bitmapToArt(
         source: Bitmap,
         title: String,
@@ -32,6 +75,7 @@ object PixelQuantizer {
         val scaled = Bitmap.createScaledBitmap(source, cols, rows, true)
         val raw = IntArray(cols * rows)
         scaled.getPixels(raw, 0, cols, 0, 0, cols, rows)
+        if (scaled != source) scaled.recycle()
 
         val cFactor = (259f * (contrast + 255f)) / (255f * (259f - contrast))
         val adjR = IntArray(raw.size)
@@ -76,11 +120,11 @@ object PixelQuantizer {
                     }
                 }
             }
+            val dirs = arrayOf(-1 to 0, 1 to 0, 0 to -1, 0 to 1)
             while (queue.isNotEmpty()) {
                 val cur = queue.removeFirst()
                 val cr = cur / cols
                 val cc = cur % cols
-                val dirs = arrayOf(-1 to 0, 1 to 0, 0 to -1, 0 to 1)
                 for ((dr, dc) in dirs) {
                     val nr = cr + dr
                     val nc = cc + dc
@@ -95,39 +139,61 @@ object PixelQuantizer {
             }
         }
 
-        // Collect foreground pixels for simple deterministic K-means quantization
-        val fgIndices = ArrayList<Int>()
-        for (i in raw.indices) if (!outerBg[i]) fgIndices.add(i)
-        if (fgIndices.isEmpty()) {
+        val fgList = ArrayList<Int>(raw.size)
+        for (i in raw.indices) if (!outerBg[i]) fgList.add(i)
+        if (fgList.isEmpty()) {
             outerBg.fill(false)
-            for (i in raw.indices) fgIndices.add(i)
+            for (i in raw.indices) fgList.add(i)
         }
 
-        val k = min(colorCount.coerceIn(4, 32), fgIndices.size)
-        val cenR = IntArray(k)
-        val cenG = IntArray(k)
-        val cenB = IntArray(k)
-        val step = max(1, fgIndices.size / k)
-        for (c in 0 until k) {
-            val pIdx = fgIndices[min(c * step, fgIndices.lastIndex)]
-            cenR[c] = adjR[pIdx]
-            cenG[c] = adjG[pIdx]
-            cenB[c] = adjB[pIdx]
+        // Median-Cut initialization for accurate, vibrant color clusters
+        val k = min(colorCount.coerceIn(4, 32), fgList.size)
+        val boxes = ArrayList<ColorBox>(k)
+        boxes.add(ColorBox(fgList.toIntArray(), adjR, adjG, adjB))
+        while (boxes.size < k) {
+            var bestIdx = -1
+            var bestScore = -1
+            for (i in boxes.indices) {
+                val b = boxes[i]
+                if (b.indices.size >= 2) {
+                    val score = b.span() * b.indices.size
+                    if (score > bestScore) {
+                        bestScore = score
+                        bestIdx = i
+                    }
+                }
+            }
+            if (bestIdx == -1) break
+            val split = boxes[bestIdx].split() ?: break
+            boxes[bestIdx] = split.first
+            boxes.add(split.second)
         }
 
+        val actualK = boxes.size
+        val cenR = IntArray(actualK)
+        val cenG = IntArray(actualK)
+        val cenB = IntArray(actualK)
+        for (c in 0 until actualK) {
+            val (ar, ag, ab) = boxes[c].avgRgb()
+            cenR[c] = ar
+            cenG[c] = ag
+            cenB[c] = ab
+        }
+
+        // K-Means refinement
         val assign = IntArray(raw.size) { -1 }
-        repeat(6) {
-            val sumR = LongArray(k)
-            val sumG = LongArray(k)
-            val sumB = LongArray(k)
-            val cnt = IntArray(k)
-            for (pIdx in fgIndices) {
+        repeat(5) {
+            val sumR = LongArray(actualK)
+            val sumG = LongArray(actualK)
+            val sumB = LongArray(actualK)
+            val cnt = IntArray(actualK)
+            for (pIdx in fgList) {
                 val pr = adjR[pIdx]
                 val pg = adjG[pIdx]
                 val pb = adjB[pIdx]
                 var best = 0
                 var bestDist = Int.MAX_VALUE
-                for (c in 0 until k) {
+                for (c in 0 until actualK) {
                     val dr = pr - cenR[c]
                     val dg = pg - cenG[c]
                     val db = pb - cenB[c]
@@ -143,7 +209,7 @@ object PixelQuantizer {
                 sumB[best] += pb
                 cnt[best]++
             }
-            for (c in 0 until k) {
+            for (c in 0 until actualK) {
                 if (cnt[c] > 0) {
                     cenR[c] = (sumR[c] / cnt[c]).toInt()
                     cenG[c] = (sumG[c] / cnt[c]).toInt()
@@ -159,50 +225,41 @@ object PixelQuantizer {
             val v = assign[i]
             if (v >= 0) {
                 val mapped = usedMap.getOrPut(v) {
-                    val hex = String.format("#%02x%02x%02x", cenR[v], cenG[v], cenB[v])
-                    paletteHex.add(hex)
-                    paletteHex.size - 1
+                    val idx = paletteHex.size
+                    paletteHex.add(String.format("#%02X%02X%02X", cenR[v], cenG[v], cenB[v]))
+                    idx
                 }
                 assign[i] = mapped
             }
         }
 
-        val rleSb = StringBuilder()
-        for (r in 0 until rows) {
-            if (r > 0) rleSb.append(';')
-            var cur = assign[r * cols]
-            var cnt = 1
-            var first = true
-            for (c in 1 until cols) {
-                val v = assign[r * cols + c]
-                if (v == cur) {
-                    cnt++
-                } else {
-                    if (!first) rleSb.append(',')
-                    first = false
-                    rleSb.append(cur)
-                    if (cnt > 1) rleSb.append(':').append(cnt)
-                    cur = v
-                    cnt = 1
+        // Encode to RLE so saved custom arts reload cleanly
+        val rle = buildString {
+            for (r in 0 until rows) {
+                if (r > 0) append(';')
+                var c = 0
+                while (c < cols) {
+                    val v = assign[r * cols + c]
+                    var run = 1
+                    while (c + run < cols && assign[r * cols + c + run] == v) run++
+                    if (c > 0) append(',')
+                    if (run > 1) append("$v:$run") else append("$v")
+                    c += run
                 }
             }
-            if (!first) rleSb.append(',')
-            rleSb.append(cur)
-            if (cnt > 1) rleSb.append(':').append(cnt)
         }
 
         val entry = ArtEntry(
-            id = "custom_${System.currentTimeMillis()}",
+            id = "custom_tmp_${System.nanoTime()}",
             title = title.ifBlank { "Моё фото" },
-            category = "Своё фото",
-            isNew = false,
+            category = "Моё",
             cols = cols,
             rows = rows,
             size = max(cols, rows),
             palette = paletteHex,
             thumbCols = cols,
             thumbRows = rows,
-            thumbRle = rleSb.toString()
+            thumbRle = rle
         )
         return RleDecoder.buildDecoded(entry)
     }
