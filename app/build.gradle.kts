@@ -11,8 +11,8 @@ android {
     applicationId = "com.example.pixelart"
     minSdk = 24
     targetSdk = 35
-    versionCode = 34
-    versionName = "1.5.13"
+    versionCode = 35
+    versionName = "1.5.14"
   }
 
   buildTypes {

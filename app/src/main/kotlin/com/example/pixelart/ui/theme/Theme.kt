@@ -6,15 +6,17 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PointMode
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -22,7 +24,6 @@ import androidx.compose.ui.unit.dp
 object CraftPalette {
     // Dynamic customizable accent hue: -1 = default Kawaii Craft (Strawberry/Honey/Cocoa), 0..359 = custom hue
     var accentHue by mutableIntStateOf(-1)
-    var accentVivid by mutableStateOf(false)
 
     private val DefaultLightBg = Color(0xFFFFF6EB)
     private val DefaultLightCard = Color(0xFFFFFDF9)
@@ -50,107 +51,52 @@ object CraftPalette {
         Color(0xFF90E0EF)
     )
 
-    private fun sMult(): Float = if (accentVivid) 1.15f else 0.92f
+    // Helper functions for any hue h (-1 = default) so picker can preview at 60fps without recomposing whole tree
+    fun lightBgFor(h: Int): Color = if (h < 0) DefaultLightBg else Color.hsl(h.toFloat(), 0.34f, 0.955f)
+    fun lightWellFor(h: Int): Color = if (h < 0) DefaultLightWell else Color.hsl(h.toFloat(), 0.46f, 0.905f)
+    fun lightInkFor(h: Int): Color = if (h < 0) DefaultLightInk else Color.hsl(h.toFloat(), 0.26f, 0.19f)
+    fun lightMutedFor(h: Int): Color = if (h < 0) DefaultLightMuted else Color.hsl(h.toFloat(), 0.18f, 0.43f)
 
-    // Light "Stickerbook" palette (adapts smoothly when accentHue >= 0)
-    val LightBg: Color
-        get() {
-            val h = accentHue
-            if (h < 0) return DefaultLightBg
-            val s = (0.32f * sMult()).coerceIn(0.18f, 0.48f)
-            return Color.hsl(h.toFloat(), s, 0.955f)
-        }
+    fun darkBgFor(h: Int): Color = if (h < 0) DefaultDarkBg else Color.hsl(h.toFloat(), 0.21f, 0.11f)
+    fun darkCardFor(h: Int): Color = if (h < 0) DefaultDarkCard else Color.hsl(h.toFloat(), 0.21f, 0.16f)
+    fun darkWellFor(h: Int): Color = if (h < 0) DefaultDarkWell else Color.hsl(h.toFloat(), 0.27f, 0.22f)
+    fun darkInkFor(h: Int): Color = if (h < 0) DefaultDarkInk else Color.hsl(h.toFloat(), 0.42f, 0.87f)
+    fun darkMutedFor(h: Int): Color = if (h < 0) DefaultDarkMuted else Color.hsl(h.toFloat(), 0.26f, 0.70f)
 
-    val LightCard: Color
-        get() = DefaultLightCard
+    fun accentFor(h: Int): Color {
+        if (h < 0) return DefaultBerry
+        val l = if (h in 42..165) 0.49f else 0.62f
+        return Color.hsl(h.toFloat(), 0.80f, l)
+    }
 
-    val LightWell: Color
-        get() {
-            val h = accentHue
-            if (h < 0) return DefaultLightWell
-            val s = (0.45f * sMult()).coerceIn(0.24f, 0.62f)
-            return Color.hsl(h.toFloat(), s, 0.905f)
-        }
+    fun companionFor(h: Int): Color {
+        if (h < 0) return DefaultHoney
+        val pillHue = ((h + 40) % 360).toFloat()
+        return Color.hsl(pillHue, 0.80f, 0.77f)
+    }
 
-    val LightInk: Color
-        get() {
-            val h = accentHue
-            if (h < 0) return DefaultLightInk
-            return Color.hsl(h.toFloat(), 0.26f, 0.19f)
-        }
+    // Light "Stickerbook" palette
+    val LightBg: Color get() = lightBgFor(accentHue)
+    val LightCard: Color get() = DefaultLightCard
+    val LightWell: Color get() = lightWellFor(accentHue)
+    val LightInk: Color get() = lightInkFor(accentHue)
+    val LightMuted: Color get() = lightMutedFor(accentHue)
 
-    val LightMuted: Color
-        get() {
-            val h = accentHue
-            if (h < 0) return DefaultLightMuted
-            return Color.hsl(h.toFloat(), 0.18f, 0.43f)
-        }
+    // Dark "Warm Cocoa" palette
+    val DarkBg: Color get() = darkBgFor(accentHue)
+    val DarkCard: Color get() = darkCardFor(accentHue)
+    val DarkWell: Color get() = darkWellFor(accentHue)
+    val DarkInk: Color get() = darkInkFor(accentHue)
+    val DarkMuted: Color get() = darkMutedFor(accentHue)
 
-    // Dark "Warm Cocoa" palette (adapts smoothly when accentHue >= 0)
-    val DarkBg: Color
-        get() {
-            val h = accentHue
-            if (h < 0) return DefaultDarkBg
-            val s = (0.20f * sMult()).coerceIn(0.12f, 0.30f)
-            return Color.hsl(h.toFloat(), s, 0.11f)
-        }
-
-    val DarkCard: Color
-        get() {
-            val h = accentHue
-            if (h < 0) return DefaultDarkCard
-            val s = (0.20f * sMult()).coerceIn(0.12f, 0.30f)
-            return Color.hsl(h.toFloat(), s, 0.16f)
-        }
-
-    val DarkWell: Color
-        get() {
-            val h = accentHue
-            if (h < 0) return DefaultDarkWell
-            val s = (0.26f * sMult()).coerceIn(0.16f, 0.38f)
-            return Color.hsl(h.toFloat(), s, 0.22f)
-        }
-
-    val DarkInk: Color
-        get() {
-            val h = accentHue
-            if (h < 0) return DefaultDarkInk
-            return Color.hsl(h.toFloat(), 0.42f, 0.87f)
-        }
-
-    val DarkMuted: Color
-        get() {
-            val h = accentHue
-            if (h < 0) return DefaultDarkMuted
-            return Color.hsl(h.toFloat(), 0.26f, 0.70f)
-        }
-
-    // Dynamic primary accent (replaces Berry everywhere seamlessly)
-    val Berry: Color
-        get() {
-            val h = accentHue
-            if (h < 0) return DefaultBerry
-            val s = (0.78f * sMult()).coerceIn(0.58f, 0.92f)
-            val l = if (h in 42..165) 0.49f else 0.62f
-            return Color.hsl(h.toFloat(), s, l)
-        }
-
+    // Dynamic accents
+    val Berry: Color get() = accentFor(accentHue)
     val BerryDark: Color
         get() {
             val h = accentHue
-            if (h < 0) return DefaultBerryDark
-            val s = (0.76f * sMult()).coerceIn(0.55f, 0.90f)
-            return Color.hsl(h.toFloat(), s, 0.46f)
+            return if (h < 0) DefaultBerryDark else Color.hsl(h.toFloat(), 0.78f, 0.46f)
         }
-
-    // Harmonious companion pill accent (replaces Honey on active light tabs & chips)
-    val Honey: Color
-        get() {
-            val h = accentHue
-            if (h < 0) return DefaultHoney
-            val pillHue = ((h + 40) % 360).toFloat()
-            return Color.hsl(pillHue, 0.80f, 0.77f)
-        }
+    val Honey: Color get() = companionFor(accentHue)
 
     fun dotColor(dark: Boolean): Color {
         val h = accentHue
@@ -187,19 +133,31 @@ object CraftPalette {
     fun well(dark: Boolean) = if (dark) DarkWell else LightWell
 }
 
-fun Modifier.craftPaperBg(dark: Boolean): Modifier = this.drawBehind {
-    drawRect(if (dark) CraftPalette.DarkBg else CraftPalette.LightBg)
-    val dotColor = CraftPalette.dotColor(dark)
+// Fast cached dot-paper background: 1 single GPU drawPoints call instead of ~1400 drawCircle calls per frame
+fun Modifier.craftPaperBg(dark: Boolean): Modifier = this.drawWithCache {
     val step = 16.dp.toPx()
-    val radius = 1.15.dp.toPx()
+    val dotDiam = 2.3.dp.toPx()
+    val cols = (size.width / step).toInt() + 1
+    val rows = (size.height / step).toInt() + 1
+    val points = ArrayList<Offset>(cols * rows)
     var y = step / 2f
     while (y < size.height) {
         var x = step / 2f
         while (x < size.width) {
-            drawCircle(color = dotColor, radius = radius, center = Offset(x, y))
+            points.add(Offset(x, y))
             x += step
         }
         y += step
+    }
+    onDrawBehind {
+        drawRect(if (dark) CraftPalette.DarkBg else CraftPalette.LightBg)
+        drawPoints(
+            points = points,
+            pointMode = PointMode.Points,
+            color = CraftPalette.dotColor(dark),
+            strokeWidth = dotDiam,
+            cap = StrokeCap.Round
+        )
     }
 }
 
@@ -243,45 +201,44 @@ fun Modifier.craftCardChrome(
 fun PixelArtTheme(
     darkTheme: Boolean = false,
     accentHue: Int = CraftPalette.accentHue,
-    accentVivid: Boolean = CraftPalette.accentVivid,
     content: @Composable () -> Unit
 ) {
-    val colorScheme = remember(darkTheme, accentHue, accentVivid) {
-        val accent = CraftPalette.Berry
+    val colorScheme = remember(darkTheme, accentHue) {
+        val accent = CraftPalette.accentFor(accentHue)
         if (darkTheme) {
             darkColorScheme(
                 primary = accent,
                 onPrimary = Color(0xFF1D1514),
-                primaryContainer = CraftPalette.DarkWell,
-                onPrimaryContainer = CraftPalette.DarkInk,
+                primaryContainer = CraftPalette.darkWellFor(accentHue),
+                onPrimaryContainer = CraftPalette.darkInkFor(accentHue),
                 secondary = CraftPalette.Mint,
                 onSecondary = Color(0xFF121C1B),
-                background = CraftPalette.DarkBg,
+                background = CraftPalette.darkBgFor(accentHue),
                 onBackground = Color(0xFFFFF3E6),
-                surface = CraftPalette.DarkCard,
+                surface = CraftPalette.darkCardFor(accentHue),
                 onSurface = Color(0xFFFFF3E6),
-                surfaceVariant = CraftPalette.DarkWell,
-                onSurfaceVariant = CraftPalette.DarkMuted,
-                outline = CraftPalette.DarkInk,
-                outlineVariant = CraftPalette.DarkMuted.copy(alpha = 0.4f)
+                surfaceVariant = CraftPalette.darkWellFor(accentHue),
+                onSurfaceVariant = CraftPalette.darkMutedFor(accentHue),
+                outline = CraftPalette.darkInkFor(accentHue),
+                outlineVariant = CraftPalette.darkMutedFor(accentHue).copy(alpha = 0.4f)
             )
         } else {
             val onAccent = if (accentHue in 42..85) Color(0xFF2C221E) else Color.White
             lightColorScheme(
                 primary = accent,
                 onPrimary = onAccent,
-                primaryContainer = CraftPalette.Honey,
-                onPrimaryContainer = CraftPalette.LightInk,
+                primaryContainer = CraftPalette.companionFor(accentHue),
+                onPrimaryContainer = CraftPalette.lightInkFor(accentHue),
                 secondary = CraftPalette.Mint,
                 onSecondary = Color.White,
-                background = CraftPalette.LightBg,
-                onBackground = CraftPalette.LightInk,
+                background = CraftPalette.lightBgFor(accentHue),
+                onBackground = CraftPalette.lightInkFor(accentHue),
                 surface = CraftPalette.LightCard,
-                onSurface = CraftPalette.LightInk,
-                surfaceVariant = CraftPalette.LightWell,
-                onSurfaceVariant = CraftPalette.LightMuted,
-                outline = CraftPalette.LightInk,
-                outlineVariant = CraftPalette.LightMuted.copy(alpha = 0.35f)
+                onSurface = CraftPalette.lightInkFor(accentHue),
+                surfaceVariant = CraftPalette.lightWellFor(accentHue),
+                onSurfaceVariant = CraftPalette.lightMutedFor(accentHue),
+                outline = CraftPalette.lightInkFor(accentHue),
+                outlineVariant = CraftPalette.lightMutedFor(accentHue).copy(alpha = 0.35f)
             )
         }
     }

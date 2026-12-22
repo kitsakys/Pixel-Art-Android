@@ -183,13 +183,10 @@ fun MainScreen() {
     var showColorPicker by remember { mutableStateOf(false) }
     var achCollapsed by remember { mutableStateOf(repo.isAchCollapsed()) }
 
-    LaunchedEffect(settings.accentHue, settings.accentVivid) {
+    LaunchedEffect(settings.accentHue) {
         CraftPalette.accentHue = settings.accentHue
-        CraftPalette.accentVivid = settings.accentVivid
     }
-    // Apply immediately on first composition before LaunchedEffect runs
     if (CraftPalette.accentHue != settings.accentHue) CraftPalette.accentHue = settings.accentHue
-    if (CraftPalette.accentVivid != settings.accentVivid) CraftPalette.accentVivid = settings.accentVivid
     var miniMenuEntry by remember { mutableStateOf<ArtEntry?>(null) }
     var isPreloading by remember { mutableStateOf(true) }
     var preloadProgress by remember { mutableFloatStateOf(0.15f) }
@@ -296,8 +293,7 @@ fun MainScreen() {
 
     PixelArtTheme(
         darkTheme = darkMode,
-        accentHue = settings.accentHue,
-        accentVivid = settings.accentVivid
+        accentHue = settings.accentHue
     ) {
     var dockBounds by remember { mutableStateOf(FloatArray(3)) } // [topPx, leftPx, rightPx]
     val curMonth = remember { Calendar.getInstance().get(Calendar.MONTH) + 1 }
@@ -940,33 +936,56 @@ fun MainScreen() {
     }
 
     if (showColorPicker) {
-        val activeHue = if (settings.accentHue < 0) 347 else settings.accentHue
-        val presets = listOf(
-            Triple(-1, "Клубника", Color(0xFFFF6B8B)),
-            Triple(152, "Матча", Color(0xFF5CC99B)),
-            Triple(265, "Лаванда", Color(0xFFB48DF2)),
-            Triple(205, "Небо", Color(0xFF6BB4F5)),
-            Triple(26, "Персик", Color(0xFFFFA06B)),
-            Triple(325, "Ягода", Color(0xFFE85D9E))
-        )
-        val rainbowColors = remember {
+        var draftHue by remember { mutableIntStateOf(settings.accentHue) }
+        val sliderHue = if (draftHue < 0) 347 else draftHue
+        val previewAccent = CraftPalette.accentFor(draftHue)
+        val previewCompanion = CraftPalette.companionFor(draftHue)
+        val previewBg = if (darkMode) CraftPalette.darkBgFor(draftHue) else CraftPalette.lightBgFor(draftHue)
+        val previewCard = if (darkMode) CraftPalette.darkCardFor(draftHue) else CraftPalette.LightCard
+        val previewInk = if (darkMode) CraftPalette.darkInkFor(draftHue) else CraftPalette.lightInkFor(draftHue)
+
+        fun commitHue(newHue: Int) {
+            draftHue = newHue
+            if (settings.accentHue != newHue) {
+                settings = settings.copy(accentHue = newHue)
+                CraftPalette.accentHue = newHue
+                repo.saveSettings(settings)
+            }
+        }
+
+        val presets = remember {
             listOf(
-                Color.hsl(0f, 0.85f, 0.65f),
-                Color.hsl(45f, 0.85f, 0.65f),
-                Color.hsl(95f, 0.72f, 0.60f),
-                Color.hsl(150f, 0.68f, 0.56f),
-                Color.hsl(200f, 0.80f, 0.62f),
-                Color.hsl(250f, 0.80f, 0.68f),
-                Color.hsl(300f, 0.75f, 0.66f),
-                Color.hsl(345f, 0.85f, 0.65f),
-                Color.hsl(360f, 0.85f, 0.65f)
+                Triple(-1, "Клубника", Color(0xFFFF6B8B)),
+                Triple(152, "Матча", Color(0xFF5CC99B)),
+                Triple(265, "Лаванда", Color(0xFFB48DF2)),
+                Triple(205, "Небо", Color(0xFF6BB4F5)),
+                Triple(26, "Персик", Color(0xFFFFA06B)),
+                Triple(325, "Ягода", Color(0xFFE85D9E))
             )
         }
-        Dialog(onDismissRequest = { showColorPicker = false }) {
+        val rainbowBrush = remember {
+            Brush.horizontalGradient(
+                listOf(
+                    Color.hsl(0f, 0.85f, 0.65f),
+                    Color.hsl(45f, 0.85f, 0.65f),
+                    Color.hsl(95f, 0.72f, 0.60f),
+                    Color.hsl(150f, 0.68f, 0.56f),
+                    Color.hsl(200f, 0.80f, 0.62f),
+                    Color.hsl(250f, 0.80f, 0.68f),
+                    Color.hsl(300f, 0.75f, 0.66f),
+                    Color.hsl(345f, 0.85f, 0.65f),
+                    Color.hsl(360f, 0.85f, 0.65f)
+                )
+            )
+        }
+        Dialog(onDismissRequest = {
+            commitHue(draftHue)
+            showColorPicker = false
+        }) {
             Surface(
                 shape = RoundedCornerShape(24.dp),
                 color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(2.dp, CraftPalette.ink(darkMode)),
+                border = BorderStroke(2.dp, previewInk),
                 shadowElevation = 12.dp
             ) {
                 Column(
@@ -988,15 +1007,10 @@ fun MainScreen() {
                             text = "Сбросить",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
-                            color = CraftPalette.Berry,
+                            color = previewAccent,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
-                                .clickable {
-                                    settings = settings.copy(accentHue = -1, accentVivid = false)
-                                    CraftPalette.accentHue = -1
-                                    CraftPalette.accentVivid = false
-                                    repo.saveSettings(settings)
-                                }
+                                .clickable { commitHue(-1) }
                                 .padding(horizontal = 6.dp, vertical = 4.dp)
                         )
                     }
@@ -1008,7 +1022,7 @@ fun MainScreen() {
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         for ((pHue, _, pColor) in presets) {
-                            val selected = settings.accentHue == pHue
+                            val selected = draftHue == pHue
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
@@ -1017,14 +1031,10 @@ fun MainScreen() {
                                     .background(pColor)
                                     .border(
                                         width = if (selected) 3.dp else 1.8.dp,
-                                        color = if (selected) CraftPalette.ink(darkMode) else CraftPalette.ink(darkMode).copy(alpha = 0.45f),
+                                        color = if (selected) previewInk else previewInk.copy(alpha = 0.45f),
                                         shape = CircleShape
                                     )
-                                    .clickable {
-                                        settings = settings.copy(accentHue = pHue)
-                                        CraftPalette.accentHue = pHue
-                                        repo.saveSettings(settings)
-                                    }
+                                    .clickable { commitHue(pHue) }
                             ) {
                                 if (selected) {
                                     Text(
@@ -1038,7 +1048,7 @@ fun MainScreen() {
                         }
                     }
 
-                    // Full-spectrum hue slider
+                    // Full-spectrum smooth hue slider (updates local preview at 60fps, commits on release)
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -1051,7 +1061,7 @@ fun MainScreen() {
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
-                                text = "${CraftPalette.hueLabel(settings.accentHue)} (${activeHue}°)",
+                                text = "${CraftPalette.hueLabel(draftHue)} (${sliderHue}°)",
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = MaterialTheme.colorScheme.onSurface
@@ -1066,16 +1076,16 @@ fun MainScreen() {
                                     .fillMaxWidth()
                                     .height(14.dp)
                                     .clip(CircleShape)
-                                    .background(Brush.horizontalGradient(rainbowColors))
-                                    .border(1.5.dp, CraftPalette.ink(darkMode).copy(alpha = 0.6f), CircleShape)
+                                    .background(rainbowBrush)
+                                    .border(1.5.dp, previewInk.copy(alpha = 0.6f), CircleShape)
                             )
                             Slider(
-                                value = activeHue.toFloat(),
+                                value = sliderHue.toFloat(),
                                 onValueChange = { v ->
-                                    val newH = v.toInt().coerceIn(0, 359)
-                                    settings = settings.copy(accentHue = newH)
-                                    CraftPalette.accentHue = newH
-                                    repo.saveSettings(settings)
+                                    draftHue = v.toInt().coerceIn(0, 359)
+                                },
+                                onValueChangeFinished = {
+                                    commitHue(draftHue)
                                 },
                                 valueRange = 0f..359f,
                                 colors = androidx.compose.material3.SliderDefaults.colors(
@@ -1088,54 +1098,15 @@ fun MainScreen() {
                         }
                     }
 
-                    // Soft vs Vivid saturation style
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        val modes = listOf(false to "Нежная", true to "Сочная")
-                        for ((isVivid, label) in modes) {
-                            val sel = settings.accentVivid == isVivid
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (sel) {
-                                    if (darkMode) CraftPalette.Berry else CraftPalette.Honey
-                                } else MaterialTheme.colorScheme.surfaceVariant,
-                                border = BorderStroke(
-                                    width = if (sel) 1.8.dp else 1.dp,
-                                    color = CraftPalette.ink(darkMode).copy(alpha = if (sel) 0.9f else 0.25f)
-                                ),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clickable {
-                                        settings = settings.copy(accentVivid = isVivid)
-                                        CraftPalette.accentVivid = isVivid
-                                        repo.saveSettings(settings)
-                                    }
-                            ) {
-                                Text(
-                                    text = label,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = if (sel) {
-                                        if (darkMode) Color(0xFF1D1514) else CraftPalette.LightInk
-                                    } else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    textAlign = TextAlign.Center,
-                                    modifier = Modifier.padding(vertical = 8.dp)
-                                )
-                            }
-                        }
-                    }
-
-                    // Mini harmony preview strip
+                    // Live harmony preview strip (updates instantly while sliding)
                     Surface(
                         shape = RoundedCornerShape(12.dp),
-                        color = if (darkMode) CraftPalette.DarkBg else CraftPalette.LightBg,
-                        border = BorderStroke(1.dp, CraftPalette.ink(darkMode).copy(alpha = 0.22f)),
+                        color = previewBg,
+                        border = BorderStroke(1.dp, previewInk.copy(alpha = 0.28f)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
@@ -1143,22 +1114,17 @@ fun MainScreen() {
                                 text = "Холст всегда белый",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = previewInk.copy(alpha = 0.8f)
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                val dots = listOf(
-                                    if (darkMode) CraftPalette.DarkBg else CraftPalette.LightBg,
-                                    CraftPalette.card(darkMode),
-                                    CraftPalette.Berry,
-                                    CraftPalette.Honey
-                                )
+                                val dots = listOf(previewBg, previewCard, previewAccent, previewCompanion)
                                 for (c in dots) {
                                     Box(
                                         modifier = Modifier
                                             .size(16.dp)
                                             .clip(CircleShape)
                                             .background(c)
-                                            .border(1.2.dp, CraftPalette.ink(darkMode), CircleShape)
+                                            .border(1.2.dp, previewInk, CircleShape)
                                     )
                                 }
                             }
@@ -1166,7 +1132,14 @@ fun MainScreen() {
                     }
 
                     Button(
-                        onClick = { showColorPicker = false },
+                        onClick = {
+                            commitHue(draftHue)
+                            showColorPicker = false
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = previewAccent,
+                            contentColor = if (!darkMode && draftHue in 42..85) Color(0xFF2C221E) else if (darkMode) Color(0xFF1D1514) else Color.White
+                        ),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text("Готово")
@@ -1465,7 +1438,7 @@ fun MainScreen() {
         }
     }
 
-    if (settings.seasonalEffect && isWinterMonth && !isPreloading && activeArt == null) {
+    if (settings.seasonalEffect && isWinterMonth && !isPreloading && activeArt == null && !showSettings && !showColorPicker) {
         WinterSnowOverlay(
             darkMode = darkMode,
             dockBounds = dockBounds
@@ -2964,15 +2937,23 @@ private fun WinterSnowOverlay(
     darkMode: Boolean,
     dockBounds: FloatArray
 ) {
-    val binCount = 64
+    val binCount = 48
+    val edgeCaps = remember {
+        FloatArray(binCount) { i ->
+            val t = i.toFloat() / (binCount - 1)
+            val edge = kotlin.math.sin(Math.PI * t).coerceAtLeast(0.0)
+            Math.pow(edge, 0.35).toFloat() * 13f
+        }
+    }
     val pile = remember {
         FloatArray(binCount) { i ->
             val t = i.toFloat() / (binCount - 1)
-            val edge = kotlin.math.sin(Math.PI * t).toFloat().coerceAtLeast(0f)
             val wave = (0.72f + 0.28f * kotlin.math.sin(t * 17f) * kotlin.math.cos(t * 9f + 0.6f))
-            Math.pow(edge.toDouble(), 0.35).toFloat() * 7f * wave
+            (edgeCaps[i] / 13f) * 7f * wave
         }
     }
+    val snowPath = remember { androidx.compose.ui.graphics.Path() }
+    val snowGradColors = remember { listOf(Color(0xFFFFFFFF), Color(0xFFEAF2FF), Color(0xFFCFE0FA)) }
     class Flake(
         var x: Float,
         var y: Float,
@@ -2984,13 +2965,13 @@ private fun WinterSnowOverlay(
     )
     val flakes = remember {
         val rnd = java.util.Random(202612L)
-        List(52) {
+        List(36) {
             Flake(
                 x = rnd.nextFloat(),
                 y = rnd.nextFloat(),
                 r = 1.4f + rnd.nextFloat() * 2.1f,
-                vy = 0.0012f + rnd.nextFloat() * 0.0020f,
-                vx = (rnd.nextFloat() - 0.5f) * 0.0005f,
+                vy = 0.0015f + rnd.nextFloat() * 0.0024f,
+                vx = (rnd.nextFloat() - 0.5f) * 0.0006f,
                 phase = rnd.nextFloat() * 6.28f,
                 alpha = 0.48f + rnd.nextFloat() * 0.48f
             )
@@ -2999,13 +2980,12 @@ private fun WinterSnowOverlay(
     var frameTick by remember { mutableIntStateOf(0) }
     LaunchedEffect(Unit) {
         while (true) {
-            kotlinx.coroutines.delay(24L)
+            kotlinx.coroutines.delay(33L)
             frameTick++
         }
     }
 
     Canvas(modifier = Modifier.fillMaxSize()) {
-        // Trigger redraw on each animation tick
         val tick = frameTick
         if (tick < 0) return@Canvas
         val w = size.width
@@ -3020,42 +3000,41 @@ private fun WinterSnowOverlay(
         val span = (dockRight - dockLeft).coerceAtLeast(20f)
         val baseLineY = dockTop + 1.5f * dpPx
 
-        // Update snowdrift smoothing & cap
+        // Update snowdrift smoothing & cap (zero Math.pow per frame!)
         for (i in 1 until binCount - 1) {
-            val t = i.toFloat() / (binCount - 1)
-            val edgeCap = Math.pow(kotlin.math.sin(Math.PI * t).coerceAtLeast(0.0), 0.35).toFloat() * 13f
             val smoothed = pile[i] * 0.96f + (pile[i - 1] + pile[i + 1]) * 0.02f
-            pile[i] = smoothed.coerceIn(0f, edgeCap)
+            pile[i] = smoothed.coerceIn(0f, edgeCaps[i])
         }
         pile[0] = 0f
         pile[binCount - 1] = 0f
 
-        // Draw fluffy wavy snowdrift sitting flush on top border of the floating bottom dock
-        val path = androidx.compose.ui.graphics.Path()
-        path.moveTo(dockLeft, baseLineY)
+        // Reuse single Path object (zero GC churn per frame!)
+        snowPath.reset()
+        snowPath.moveTo(dockLeft, baseLineY)
+        val invBins = 1f / (binCount - 1)
         for (i in 0 until binCount) {
-            val x = dockLeft + (i.toFloat() / (binCount - 1)) * span
+            val x = dockLeft + (i * invBins) * span
             val y = baseLineY - pile[i] * dpPx
             if (i == 0) {
-                path.lineTo(x, y)
+                snowPath.lineTo(x, y)
             } else {
-                val px = dockLeft + ((i - 1).toFloat() / (binCount - 1)) * span
+                val px = dockLeft + ((i - 1) * invBins) * span
                 val py = baseLineY - pile[i - 1] * dpPx
-                path.quadraticTo(px, py, (px + x) / 2f, (py + y) / 2f)
+                snowPath.quadraticTo(px, py, (px + x) * 0.5f, (py + y) * 0.5f)
             }
         }
-        path.lineTo(dockRight, baseLineY)
-        path.close()
+        snowPath.lineTo(dockRight, baseLineY)
+        snowPath.close()
 
         val snowBrush = Brush.verticalGradient(
-            colors = listOf(Color(0xFFFFFFFF), Color(0xFFEAF2FF), Color(0xFFCFE0FA)),
+            colors = snowGradColors,
             startY = baseLineY - maxDriftPx,
             endY = baseLineY + 2f * dpPx
         )
-        drawPath(path = path, brush = snowBrush)
+        drawPath(path = snowPath, brush = snowBrush)
         if (!darkMode) {
             drawPath(
-                path = path,
+                path = snowPath,
                 color = Color(0x8894B2DA),
                 style = Stroke(width = 1.dp.toPx())
             )
