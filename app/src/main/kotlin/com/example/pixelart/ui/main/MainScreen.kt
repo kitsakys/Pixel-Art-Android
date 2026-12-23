@@ -557,7 +557,96 @@ fun MainScreen() {
                             )
                         }
                     } else {
-                        val filtered = if (selectedCategory == "Все") library else library.filter { it.category == selectedCategory }
+                        // Compact promo banner leading to "Ежедневно" when today's daily isn't completed yet
+                        val todayDateKey = remember {
+                            val c = Calendar.getInstance()
+                            String.format(
+                                java.util.Locale.US,
+                                "%04d-%02d-%02d",
+                                c.get(Calendar.YEAR),
+                                c.get(Calendar.MONTH) + 1,
+                                c.get(Calendar.DAY_OF_MONTH)
+                            )
+                        }
+                        val todayDailyArt = remember(daily, todayDateKey) {
+                            daily.firstOrNull { it.dateKey == todayDateKey } ?: daily.firstOrNull()
+                        }
+                        val todayDailyDone = todayDailyArt != null && startedMap[todayDailyArt.id] == true
+                        if (todayDailyArt != null && !todayDailyDone) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 2.dp)
+                                    .craftCardChrome(
+                                        dark = darkMode,
+                                        corner = 16.dp,
+                                        bg = if (darkMode) CraftPalette.DarkWell else CraftPalette.Honey.copy(alpha = 0.55f),
+                                        borderWidth = 1.6.dp,
+                                        shadowOffset = 2.dp
+                                    )
+                                    .clickable { selectedTab = 1 }
+                                    .padding(horizontal = 12.dp, vertical = 9.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text("🎁", fontSize = 18.sp)
+                                        Column {
+                                            Text(
+                                                text = "Картинка дня — награда за сегодня!",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Black,
+                                                color = if (darkMode) Color(0xFFFFF3E6) else CraftPalette.LightInk,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "+1 💣 Бомба  •  +1 ✨ Палочка  •  +1 🔍 Лупа",
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = CraftPalette.Berry,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = CraftPalette.Berry
+                                    ) {
+                                        Text(
+                                            text = "Открыть ▸",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Black,
+                                            color = if (darkMode) Color(0xFF1D1514) else Color.White,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(4.dp))
+                        }
+
+                        // Sort in-progress artworks (0% < pct < 100%) to the very top of Library!
+                        val filtered = remember(library, selectedCategory, startedMap, progressPctMap) {
+                            val base = if (selectedCategory == "Все") library else library.filter { it.category == selectedCategory }
+                            val inProgress = ArrayList<ArtEntry>()
+                            val others = ArrayList<ArtEntry>()
+                            for (item in base) {
+                                val isDone = startedMap[item.id] == true
+                                val pct = progressPctMap[item.id] ?: 0
+                                val isStartedUnfinished = !isDone && (pct in 1..99 || startedMap[item.id] == false)
+                                if (isStartedUnfinished) inProgress.add(item) else others.add(item)
+                            }
+                            inProgress + others
+                        }
                         ArtGrid(
                             itemsList = filtered,
                             repo = repo,
@@ -1151,20 +1240,46 @@ fun MainScreen() {
 
     miniMenuEntry?.let { entry ->
         Dialog(onDismissRequest = { miniMenuEntry = null }) {
-            Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surface, shadowElevation = 10.dp) {
+            val dlgBg = CraftPalette.card(darkMode)
+            val dlgTitleCol = if (darkMode) Color(0xFFFFF3E6) else CraftPalette.LightInk
+            val dlgPreviewBg = CraftPalette.well(darkMode)
+            val dlgAccent = CraftPalette.Berry
+            val dlgAccentInk = if (darkMode) Color(0xFF1D1514) else Color.White
+            val dlgBorder = if (darkMode) CraftPalette.Berry.copy(alpha = 0.72f) else CraftPalette.LightInk
+            Surface(
+                shape = RoundedCornerShape(26.dp),
+                color = dlgBg,
+                border = BorderStroke(2.dp, dlgBorder),
+                shadowElevation = 16.dp
+            ) {
                 Column(
-                    modifier = Modifier.padding(20.dp),
+                    modifier = Modifier.padding(22.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     val bmp by produceState<ImageBitmap?>(initialValue = PixelPreviewCache.getCachedPreview(entry.id, true), entry.id) {
                         value = withContext(Dispatchers.Default) { PixelPreviewCache.getOrBuildPreview(entry, true) }
                     }
+                    Surface(
+                        color = CraftPalette.Mint.copy(alpha = if (darkMode) 0.22f else 0.16f),
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(1.dp, CraftPalette.Mint.copy(alpha = 0.55f))
+                    ) {
+                        Text(
+                            text = "✓ РАСКРАШЕНО",
+                            color = if (darkMode) Color(0xFF7CE0B6) else Color(0xFF0F766E),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Black,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 3.dp)
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
                     Box(
                         modifier = Modifier
-                            .size(160.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(Color(0xFFF8F7FC))
-                            .padding(8.dp),
+                            .size(168.dp)
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(dlgPreviewBg)
+                            .border(1.8.dp, CraftPalette.ink(darkMode).copy(alpha = 0.35f), RoundedCornerShape(20.dp))
+                            .padding(10.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         bmp?.let {
@@ -1176,10 +1291,15 @@ fun MainScreen() {
                             )
                         }
                     }
-                    Spacer(Modifier.height(10.dp))
-                    Text(entry.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(14.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        entry.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Black,
+                        color = dlgTitleCol
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                         OutlinedButton(
                             onClick = {
                                 scope.launch {
@@ -1195,6 +1315,8 @@ fun MainScreen() {
                                     ).show()
                                 }
                             },
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.5.dp, CraftPalette.ink(darkMode).copy(alpha = 0.45f)),
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                             modifier = Modifier.weight(1f)
                         ) {
@@ -1204,8 +1326,8 @@ fun MainScreen() {
                                 filterQuality = FilterQuality.None,
                                 modifier = Modifier.size(15.dp)
                             )
-                            Spacer(Modifier.width(4.dp))
-                            Text("Сохранить", fontSize = 12.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                            Spacer(Modifier.width(5.dp))
+                            Text("Сохранить", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = dlgTitleCol, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                         }
                         Button(
                             onClick = {
@@ -1221,6 +1343,8 @@ fun MainScreen() {
                                     activeArt = decoded
                                 }
                             },
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = dlgAccent, contentColor = dlgAccentInk),
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                             modifier = Modifier.weight(1f)
                         ) {
@@ -1230,8 +1354,8 @@ fun MainScreen() {
                                 filterQuality = FilterQuality.None,
                                 modifier = Modifier.size(15.dp)
                             )
-                            Spacer(Modifier.width(4.dp))
-                            Text("Повторить", fontSize = 12.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                            Spacer(Modifier.width(5.dp))
+                            Text("Повторить", fontSize = 12.sp, fontWeight = FontWeight.Black, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -1560,7 +1684,30 @@ private fun ThemesScreen(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            ArtGrid(itemsList = activeTheme.items, startedMap = startedMap, seenIds = seenIds, onOpen = onOpen)
+            // Chain progression in Themes: first 2 artworks unlocked; 3rd unlocks when 2nd is 100%, 4th when 3rd is 100%, etc.
+            val lockedThemeIds = remember(activeTheme.items, startedMap) {
+                val locked = HashSet<String>()
+                var unlockedSoFar = true
+                activeTheme.items.forEachIndexed { idx, item ->
+                    if (idx < 2) {
+                        // First 2 artworks are always open
+                    } else {
+                        val prevDone = startedMap[activeTheme.items[idx - 1].id] == true
+                        if (!prevDone || !unlockedSoFar) {
+                            unlockedSoFar = false
+                            locked.add(item.id)
+                        }
+                    }
+                }
+                locked
+            }
+            ArtGrid(
+                itemsList = activeTheme.items,
+                startedMap = startedMap,
+                seenIds = seenIds,
+                lockedIds = lockedThemeIds,
+                onOpen = onOpen
+            )
         }
         return
     }
@@ -1861,13 +2008,33 @@ private fun DailyScreen(
                                 color = accentPurple,
                                 lineHeight = 46.sp
                             )
-                            Spacer(Modifier.height(10.dp))
+                            Spacer(Modifier.height(6.dp))
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (done) CraftPalette.Mint.copy(alpha = 0.20f) else CraftPalette.Berry.copy(alpha = if (isDark) 0.22f else 0.14f),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (done) CraftPalette.Mint.copy(alpha = 0.5f) else CraftPalette.Berry.copy(alpha = 0.5f)
+                                )
+                            ) {
+                                Text(
+                                    text = if (done) "✓ Награда дня получена!" else "🎁 Сегодня: +1 💣 +1 ✨ +1 🔍",
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Black,
+                                    color = if (done) {
+                                        if (isDark) Color(0xFF7CE0B6) else Color(0xFF0F766E)
+                                    } else CraftPalette.Berry,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                            Spacer(Modifier.height(8.dp))
                             Button(
                                 onClick = { onOpen(art) },
                                 shape = RoundedCornerShape(999.dp),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = accentPurpleDark,
-                                    contentColor = Color.White
+                                    contentColor = if (isDark) Color(0xFF1D1514) else Color.White
                                 ),
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                                 modifier = Modifier.fillMaxWidth()
@@ -3086,9 +3253,11 @@ private fun ArtGrid(
     progressPctMap: Map<String, Int> = emptyMap(),
     seenIds: Set<String> = emptySet(),
     favoriteIds: Set<String> = emptySet(),
+    lockedIds: Set<String> = emptySet(),
     onToggleFavorite: ((String) -> Unit)? = null,
     onOpen: (ArtEntry) -> Unit
 ) {
+    val gridContext = LocalContext.current
     val gridState = rememberLazyGridState()
     var userScrolled by remember { mutableStateOf(false) }
     LaunchedEffect(gridState.isScrollInProgress) {
@@ -3133,6 +3302,7 @@ private fun ArtGrid(
             val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
             val tapeCol = CraftPalette.TapeColors[(entry.id.hashCode() and 0x7FFFFFFF) % CraftPalette.TapeColors.size]
             val tapeAngle = if ((entry.id.hashCode() and 1) == 0) -2.5f else 2.5f
+            val isLocked = lockedIds.contains(entry.id)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -3142,7 +3312,17 @@ private fun ArtGrid(
                     modifier = Modifier
                         .fillMaxWidth()
                         .craftCardChrome(isDark, corner = 20.dp, bg = CraftPalette.card(isDark), borderWidth = 2.dp, shadowOffset = 3.dp)
-                        .clickable { onOpen(entry) }
+                        .clickable {
+                            if (isLocked) {
+                                Toast.makeText(
+                                    gridContext,
+                                    "Сначала раскрась предыдущую картинку, чтобы открыть эту 🔒",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            } else {
+                                onOpen(entry)
+                            }
+                        }
                 ) {
                     Column(modifier = Modifier.padding(10.dp)) {
                         Box(
@@ -3159,8 +3339,42 @@ private fun ArtGrid(
                                     contentDescription = entry.title,
                                     contentScale = ContentScale.Fit,
                                     filterQuality = FilterQuality.None,
+                                    alpha = if (isLocked) 0.28f else 1f,
                                     modifier = Modifier.fillMaxSize().padding(8.dp)
                                 )
+                            }
+                            if (isLocked) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(
+                                            if (isDark) Color.Black.copy(alpha = 0.42f) else Color.White.copy(alpha = 0.48f)
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = CraftPalette.card(isDark),
+                                            border = BorderStroke(1.8.dp, CraftPalette.ink(isDark))
+                                        ) {
+                                            Text(
+                                                text = "🔒",
+                                                fontSize = 20.sp,
+                                                modifier = Modifier.padding(10.dp)
+                                            )
+                                        }
+                                        Text(
+                                            text = "Пройди прошлый",
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = CraftPalette.ink(isDark)
+                                        )
+                                    }
+                                }
                             }
                             if (entry.isNew && !seenIds.contains(entry.id) && !startedMap.containsKey(entry.id)) {
                                 Surface(

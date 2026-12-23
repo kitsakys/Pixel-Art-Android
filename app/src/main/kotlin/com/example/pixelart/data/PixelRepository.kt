@@ -579,6 +579,8 @@ class PixelRepository(private val context: Context) {
     }
     fun isAchCollapsed(): Boolean = prefs.getBoolean("ach_collapsed", false)
     fun setAchCollapsed(collapsed: Boolean) = prefs.edit().putBoolean("ach_collapsed", collapsed).apply()
+    fun isTutorialSeen(): Boolean = prefs.getBoolean("canvas_tutorial_seen", false)
+    fun setTutorialSeen(seen: Boolean) = prefs.edit().putBoolean("canvas_tutorial_seen", seen).apply()
 
     suspend fun savePngToGallery(art: DecodedArt): Boolean = withContext(Dispatchers.IO) {
         var bmp: Bitmap? = null

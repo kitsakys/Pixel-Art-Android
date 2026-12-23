@@ -1,8 +1,14 @@
 package com.example.pixelart.ui
 
 import android.graphics.Bitmap
+import android.os.SystemClock
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
@@ -180,10 +186,28 @@ fun PixelCanvasScreen(
     var showCompletion by remember { mutableStateOf(false) }
     var showConfetti by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
+    var showTutorial by remember { mutableStateOf(!repo.isTutorialSeen()) }
+    var showBoosterInfo by remember { mutableStateOf(false) }
     var gotDailyReward by remember { mutableStateOf(false) }
     val paintOrder = remember(art) { ArrayList<Int>(totalCells.coerceAtLeast(16)) }
 
-    val activeHighlightArgb = 0xFF9AA3B2.toInt()
+    // Smooth hold-and-drag cell pop/glow bursts (runs ticker ONLY while bursts exist)
+    data class CellBurst(val r: Int, val c: Int, val colorArgb: Int, val startMs: Long)
+    val recentBursts = remember(art) { mutableStateListOf<CellBurst>() }
+    var burstNowMs by remember(art) { mutableLongStateOf(0L) }
+    LaunchedEffect(recentBursts.size) {
+        if (recentBursts.isEmpty()) return@LaunchedEffect
+        while (recentBursts.isNotEmpty()) {
+            val now = SystemClock.uptimeMillis()
+            burstNowMs = now
+            recentBursts.removeAll { now - it.startMs > 260L }
+            if (recentBursts.isEmpty()) break
+            delay(16L)
+        }
+    }
+
+    // High-contrast dark slate highlight for active color cells (clearly stands out from light gray cells!)
+    val activeHighlightArgb = 0xFF475569.toInt()
     val pixelBuffer = remember(art) { IntArray(art.cols * art.rows) }
 
     fun rebuildCanvasBitmap() {
@@ -343,6 +367,7 @@ fun PixelCanvasScreen(
 
     fun fillBrushAt(r: Int, c: Int, deferRefresh: Boolean = false): Boolean {
         var changed = 0
+        val nowMs = SystemClock.uptimeMillis()
         for (dr in 0..1) {
             for (dc in 0..1) {
                 val nr = r + dr
@@ -354,7 +379,10 @@ fun PixelCanvasScreen(
                         paintOrder.add(idx)
                         colorDone[selectedColor]++
                         doneCells++
-                        canvasBitmap.setPixel(nc, nr, art.colors[selectedColor])
+                        val colArgb = art.colors[selectedColor]
+                        canvasBitmap.setPixel(nc, nr, colArgb)
+                        if (recentBursts.size > 48) recentBursts.removeAt(0)
+                        recentBursts.add(CellBurst(nr, nc, colArgb, nowMs))
                         changed++
                     }
                 }
@@ -485,7 +513,7 @@ fun PixelCanvasScreen(
             textAlign = android.graphics.Paint.Align.CENTER
             isAntiAlias = true
             typeface = android.graphics.Typeface.DEFAULT_BOLD
-            color = 0xFF111827.toInt()
+            color = 0xFFFFFFFF.toInt()
         }
     }
     val inactiveNumberPaint = remember {
@@ -551,26 +579,41 @@ fun PixelCanvasScreen(
                         color = CraftPalette.Berry
                     )
                 }
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .craftCardChrome(darkMode, corner = 12.dp, bg = panelBtnBg, borderWidth = 1.8.dp, shadowOffset = 2.dp)
-                        .clickable { showSettings = true },
-                    contentAlignment = Alignment.Center
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Image(
-                        bitmap = ImageBitmap.imageResource(R.drawable.icon_settings),
-                        contentDescription = "Настройки",
-                        filterQuality = FilterQuality.None,
-                        modifier = Modifier.size(20.dp)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .craftCardChrome(darkMode, corner = 12.dp, bg = panelBtnBg, borderWidth = 1.8.dp, shadowOffset = 2.dp)
+                            .clickable { showTutorial = true },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("?", fontSize = 17.sp, fontWeight = FontWeight.Black, color = CraftPalette.Berry)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .craftCardChrome(darkMode, corner = 12.dp, bg = panelBtnBg, borderWidth = 1.8.dp, shadowOffset = 2.dp)
+                            .clickable { showSettings = true },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Image(
+                            bitmap = ImageBitmap.imageResource(R.drawable.icon_settings),
+                            contentDescription = "Настройки",
+                            filterQuality = FilterQuality.None,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
+            // Seamless 3dp progress bar integrated into top header (no light/white artifact strip!)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(3.dp)
-                    .background(CraftPalette.ink(darkMode).copy(alpha = 0.16f))
+                    .background(if (darkMode) Color.Black.copy(alpha = 0.28f) else CraftPalette.ink(false).copy(alpha = 0.12f))
             ) {
                 Box(
                     modifier = Modifier
@@ -750,11 +793,40 @@ fun PixelCanvasScreen(
                     }
                 }
 
+                // Smooth pop/glow animation on cells painted via tap or hold-and-drag
+                if (recentBursts.isNotEmpty()) {
+                    val now = burstNowMs
+                    for (b in recentBursts) {
+                        val age = (now - b.startMs).coerceIn(0L, 260L)
+                        val t = age / 260f
+                        val ease = 1f - (1f - t) * (1f - t)
+                        val expand = effCellX * 0.22f * ease
+                        val bx = ox + b.c * effCellX - expand * 0.5f
+                        val by = oy + b.r * effCellY - expand * 0.5f
+                        val bw = effCellX + expand
+                        val bh = effCellY + expand
+                        val alpha = (1f - t).coerceIn(0f, 1f)
+                        // Soft inner highlight flash
+                        drawRect(
+                            color = Color.White.copy(alpha = alpha * 0.42f),
+                            topLeft = Offset(ox + b.c * effCellX, oy + b.r * effCellY),
+                            size = Size(effCellX, effCellY)
+                        )
+                        // Expanding colored glow outline
+                        drawRect(
+                            color = Color(b.colorArgb).copy(alpha = alpha * 0.85f),
+                            topLeft = Offset(bx, by),
+                            size = Size(bw, bh),
+                            style = Stroke(width = (2.5f * (1f - t * 0.5f)).coerceAtLeast(1f))
+                        )
+                    }
+                }
+
                 pulseCell?.let { (pr, pc) ->
                     val px = ox + pc * effCellX
                     val py = oy + pr * effCellY
                     drawRect(
-                        color = Color(0xFF7C3AED),
+                        color = CraftPalette.Berry,
                         topLeft = Offset(px - 2f, py - 2f),
                         size = Size(effCellX + 4f, effCellY + 4f),
                         style = pulseStroke
@@ -762,35 +834,70 @@ fun PixelCanvasScreen(
                 }
             }
 
-            // Bottom floating circular spell buttons (exactly like reference screenshot #5!)
+            // Bottom floating circular spell buttons + "?" booster info button
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(bottom = 14.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 CircularSpellButton(
                     iconRes = R.drawable.icon_booster_bomb,
                     count = boosters.bomb,
                     active = activeTool == "bomb"
-                ) { activeTool = if (activeTool == "bomb") null else "bomb" }
+                ) {
+                    if (boosters.bomb <= 0) {
+                        showBoosterInfo = true
+                    } else {
+                        activeTool = if (activeTool == "bomb") null else "bomb"
+                    }
+                }
 
                 CircularSpellButton(
                     iconRes = R.drawable.icon_booster_wand,
                     count = boosters.wand,
                     active = activeTool == "wand"
-                ) { activeTool = if (activeTool == "wand") null else "wand" }
+                ) {
+                    if (boosters.wand <= 0) {
+                        showBoosterInfo = true
+                    } else {
+                        activeTool = if (activeTool == "wand") null else "wand"
+                    }
+                }
 
                 CircularSpellButton(
                     iconRes = R.drawable.icon_booster_hint,
                     count = boosters.hint,
                     active = false
-                ) { useHint() }
+                ) {
+                    if (boosters.hint <= 0) {
+                        showBoosterInfo = true
+                    } else {
+                        useHint()
+                    }
+                }
+
+                // Compact info button explaining boosters & how to earn them
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .craftCardChrome(
+                            dark = darkMode,
+                            corner = 17.dp,
+                            bg = panelBtnBg,
+                            borderWidth = 1.6.dp,
+                            shadowOffset = 2.dp
+                        )
+                        .clickable { showBoosterInfo = true },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("i", fontSize = 14.sp, fontWeight = FontWeight.Black, color = CraftPalette.Berry)
+                }
             }
         }
 
-        // Bottom Circular Numbered Color Palette with Per-Color Progress Rings
+        // Bottom Circular Numbered Color Palette (fixed 54dp slot eliminates jump/clip bugs during animations!)
         val remainingColors = remember(art, paintTick) {
             art.colors.indices.filter { !isColorDone(it) }
         }
@@ -804,9 +911,9 @@ fun PixelCanvasScreen(
             LazyRow(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 12.dp),
-                contentPadding = PaddingValues(horizontal = 14.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    .padding(vertical = 8.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 items(remainingColors, key = { it }) { idx ->
@@ -818,63 +925,40 @@ fun PixelCanvasScreen(
                     val cDone = colorDone.getOrNull(idx) ?: 0
                     val ringSweep = ((cDone.toFloat() / cTotal.coerceAtLeast(1)) * 360f).coerceIn(0f, 360f)
                     val swatchScale by animateFloatAsState(
-                        targetValue = if (active) 1.12f else 1f,
+                        targetValue = if (active) 1.0f else 0.84f,
                         animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                            dampingRatio = Spring.DampingRatioNoBouncy,
                             stiffness = Spring.StiffnessMedium
                         ),
                         label = "swatchScale"
-                    )
-                    val swatchSize by animateDpAsState(
-                        targetValue = if (active) 50.dp else 42.dp,
-                        animationSpec = tween(180),
-                        label = "swatchSize"
                     )
 
                     Box(
                         modifier = Modifier
                             .animateItem(
-                                fadeInSpec = tween(180),
-                                fadeOutSpec = tween(180),
+                                fadeInSpec = tween(160),
+                                fadeOutSpec = tween(160),
                                 placementSpec = spring(
                                     dampingRatio = Spring.DampingRatioNoBouncy,
                                     stiffness = Spring.StiffnessMediumLow
                                 )
                             )
-                            .padding(horizontal = 2.dp)
-                            .scale(swatchScale)
-                            .size(swatchSize)
+                            .size(54.dp)
                             .clickable { selectedColor = idx },
                         contentAlignment = Alignment.Center
                     ) {
-                        Canvas(modifier = Modifier.fillMaxSize()) {
-                            val strokeW = if (active) 3.5.dp.toPx() else 2.2.dp.toPx()
-                            val pad = strokeW / 2f
-                            val arcSize = androidx.compose.ui.geometry.Size(size.width - strokeW, size.height - strokeW)
-                            // Track ring
-                            drawArc(
-                                color = CraftPalette.ink(darkMode).copy(alpha = if (active) 0.25f else 0.14f),
-                                startAngle = 0f,
-                                sweepAngle = 360f,
-                                useCenter = false,
-                                topLeft = Offset(pad, pad),
-                                size = arcSize,
-                                style = androidx.compose.ui.graphics.drawscope.Stroke(width = strokeW)
-                            )
-                            // Progress ring
-                            if (ringSweep > 1f) {
+                        Box(
+                            modifier = Modifier
+                                .size(50.dp)
+                                .scale(swatchScale),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Canvas(modifier = Modifier.fillMaxSize()) {
+                                val strokeW = if (active) 3.4.dp.toPx() else 2.2.dp.toPx()
+                                val pad = strokeW / 2f
+                                val arcSize = androidx.compose.ui.geometry.Size(size.width - strokeW, size.height - strokeW)
                                 drawArc(
-                                    color = CraftPalette.Berry,
-                                    startAngle = -90f,
-                                    sweepAngle = ringSweep,
-                                    useCenter = false,
-                                    topLeft = Offset(pad, pad),
-                                    size = arcSize,
-                                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = strokeW)
-                                )
-                            } else if (active) {
-                                drawArc(
-                                    color = CraftPalette.Berry,
+                                    color = CraftPalette.ink(darkMode).copy(alpha = if (active) 0.28f else 0.14f),
                                     startAngle = 0f,
                                     sweepAngle = 360f,
                                     useCenter = false,
@@ -882,23 +966,44 @@ fun PixelCanvasScreen(
                                     size = arcSize,
                                     style = androidx.compose.ui.graphics.drawscope.Stroke(width = strokeW)
                                 )
+                                if (ringSweep > 1f) {
+                                    drawArc(
+                                        color = CraftPalette.Berry,
+                                        startAngle = -90f,
+                                        sweepAngle = ringSweep,
+                                        useCenter = false,
+                                        topLeft = Offset(pad, pad),
+                                        size = arcSize,
+                                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = strokeW)
+                                    )
+                                } else if (active) {
+                                    drawArc(
+                                        color = CraftPalette.Berry,
+                                        startAngle = 0f,
+                                        sweepAngle = 360f,
+                                        useCenter = false,
+                                        topLeft = Offset(pad, pad),
+                                        size = arcSize,
+                                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = strokeW)
+                                    )
+                                }
                             }
-                        }
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(4.dp)
-                                .clip(CircleShape)
-                                .background(Color(argb))
-                                .border(1.2.dp, CraftPalette.ink(darkMode).copy(alpha = 0.28f), CircleShape),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "${idx + 1}",
-                                color = textCol,
-                                fontWeight = FontWeight.Black,
-                                fontSize = if (active) 16.sp else 14.sp
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(4.5.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(argb))
+                                    .border(1.2.dp, CraftPalette.ink(darkMode).copy(alpha = 0.30f), CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "${idx + 1}",
+                                    color = textCol,
+                                    fontWeight = FontWeight.Black,
+                                    fontSize = 15.sp
+                                )
+                            }
                         }
                     }
                 }
@@ -1004,52 +1109,69 @@ fun PixelCanvasScreen(
         }
 
         Dialog(onDismissRequest = { showCompletion = false }) {
-            val dlgBg = if (darkMode) Color(0xFF252834) else Color.White
-            val dlgTitleCol = if (darkMode) Color(0xFFF1F5F9) else Color(0xFF18181B)
-            val dlgPreviewBg = if (darkMode) Color(0xFF313545) else Color(0xFFF8F7FC)
-            val dlgSaveBg = if (darkMode) Color(0xFF8B5CF6) else Color(0xFF7C3AED)
-            val dlgLibBg = if (darkMode) Color(0xFF4F46E5) else MaterialTheme.colorScheme.secondary
-            val dlgOutlineCol = if (darkMode) Color(0xFFE2E8F0) else MaterialTheme.colorScheme.primary
+            val dlgBg = CraftPalette.card(darkMode)
+            val dlgTitleCol = if (darkMode) Color(0xFFFFF3E6) else CraftPalette.LightInk
+            val dlgPreviewBg = CraftPalette.well(darkMode)
+            val dlgAccent = CraftPalette.Berry
+            val dlgAccentInk = if (darkMode) Color(0xFF1D1514) else Color.White
+            val dlgSecondaryBg = if (darkMode) CraftPalette.DarkWell else CraftPalette.Honey
+            val dlgSecondaryInk = if (darkMode) Color(0xFFFFF3E6) else CraftPalette.LightInk
+            val dlgBorder = if (darkMode) CraftPalette.Berry.copy(alpha = 0.72f) else CraftPalette.LightInk
             Surface(
-                shape = RoundedCornerShape(24.dp),
+                shape = RoundedCornerShape(26.dp),
                 color = dlgBg,
-                shadowElevation = 10.dp,
+                border = BorderStroke(2.dp, dlgBorder),
+                shadowElevation = 16.dp,
                 modifier = Modifier.scale(popScale.value)
             ) {
                 Column(
                     modifier = Modifier.padding(22.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Surface(color = if (darkMode) Color(0xFF0D9488) else Color(0xFF10B981), shape = RoundedCornerShape(999.dp)) {
+                    Surface(
+                        color = dlgAccent,
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(1.2.dp, CraftPalette.ink(darkMode).copy(alpha = 0.35f))
+                    ) {
                         Text(
                             "✨ ГОТОВО! ✨",
-                            color = Color.White,
-                            fontWeight = FontWeight.ExtraBold,
+                            color = dlgAccentInk,
+                            fontWeight = FontWeight.Black,
                             fontSize = 11.sp,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
                         )
                     }
-                    Spacer(Modifier.height(8.dp))
-                    Text("Картина раскрашена!", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = dlgTitleCol)
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        "Картина раскрашена!",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Black,
+                        color = dlgTitleCol
+                    )
                     if (gotDailyReward) {
                         Spacer(Modifier.height(8.dp))
-                        Surface(color = if (darkMode) Color(0x3314B8A6) else Color(0x2210B981), shape = RoundedCornerShape(12.dp)) {
+                        Surface(
+                            color = CraftPalette.Mint.copy(alpha = if (darkMode) 0.22f else 0.16f),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, CraftPalette.Mint.copy(alpha = 0.55f))
+                        ) {
                             Text(
-                                "Награда дня: +1 Поиск +1 Заливка +1 Бомба",
-                                color = if (darkMode) Color(0xFF5EEAD4) else Color(0xFF059669),
-                                fontWeight = FontWeight.Bold,
+                                "🎁 Награда дня: +1 💣  +1 ✨  +1 🔍",
+                                color = if (darkMode) Color(0xFF7CE0B6) else Color(0xFF0F766E),
+                                fontWeight = FontWeight.ExtraBold,
                                 fontSize = 12.sp,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                             )
                         }
                     }
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(14.dp))
                     Box(
                         modifier = Modifier
-                            .size(168.dp)
-                            .clip(RoundedCornerShape(18.dp))
+                            .size(172.dp)
+                            .clip(RoundedCornerShape(20.dp))
                             .background(dlgPreviewBg)
-                            .padding(10.dp),
+                            .border(1.8.dp, CraftPalette.ink(darkMode).copy(alpha = 0.35f), RoundedCornerShape(20.dp))
+                            .padding(12.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Image(
@@ -1060,13 +1182,22 @@ fun PixelCanvasScreen(
                             modifier = Modifier.fillMaxSize()
                         )
                     }
-                    Spacer(Modifier.height(14.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Spacer(Modifier.height(16.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                         OutlinedButton(
                             onClick = { playingTimelapse = !playingTimelapse },
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.5.dp, CraftPalette.ink(darkMode).copy(alpha = 0.45f)),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text(if (playingTimelapse) "Стоп" else "▶ Таймлапс", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = dlgOutlineCol, maxLines = 1, softWrap = false)
+                            Text(
+                                if (playingTimelapse) "Стоп" else "▶ Таймлапс",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = dlgTitleCol,
+                                maxLines = 1,
+                                softWrap = false
+                            )
                         }
                         Button(
                             onClick = {
@@ -1079,14 +1210,15 @@ fun PixelCanvasScreen(
                                     ).show()
                                 }
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = dlgSaveBg, contentColor = Color.White),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = dlgAccent, contentColor = dlgAccentInk),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text("Сохранить", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                            Text("Сохранить", fontSize = 12.sp, fontWeight = FontWeight.Black, maxLines = 1, softWrap = false)
                         }
                     }
                     Spacer(Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                         OutlinedButton(
                             onClick = {
                                 showCompletion = false
@@ -1100,20 +1232,168 @@ fun PixelCanvasScreen(
                                 persistNow(false, immediate = true)
                                 rebuildCanvasBitmap()
                             },
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.5.dp, CraftPalette.ink(darkMode).copy(alpha = 0.45f)),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text("Заново", fontSize = 12.sp, color = dlgOutlineCol, maxLines = 1, softWrap = false)
+                            Text("Заново", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = dlgTitleCol, maxLines = 1, softWrap = false)
                         }
                         Button(
                             onClick = {
                                 showCompletion = false
                                 exitScreen()
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = dlgLibBg, contentColor = Color.White),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = dlgSecondaryBg, contentColor = dlgSecondaryInk),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text("В библиотеку", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                            Text("В библиотеку", fontSize = 12.sp, fontWeight = FontWeight.Black, maxLines = 1, softWrap = false)
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    // Simple, large-font visual tutorial for beginners (auto-shown once + via "?" button)
+    if (showTutorial) {
+        Dialog(onDismissRequest = {
+            repo.setTutorialSeen(true)
+            showTutorial = false
+        }) {
+            Surface(
+                shape = RoundedCornerShape(26.dp),
+                color = panelBg,
+                border = BorderStroke(2.dp, CraftPalette.Berry.copy(alpha = 0.75f)),
+                shadowElevation = 14.dp
+            ) {
+                Column(
+                    modifier = Modifier
+                        .verticalScroll(rememberScrollState())
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "Как играть — 3 простых шага",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Black,
+                        color = panelTextCol
+                    )
+                    val steps = listOf(
+                        Triple("🔍", "1. Приблизь картинку", "Раздвинь экран двумя пальцами — клетки станут крупными и с чёткими цифрами."),
+                        Triple("🎨", "2. Выбери цифру внизу", "Нажми на цветной кружочек с номером. Нужные клетки на холсте сразу станут тёмными с белыми цифрами."),
+                        Triple("👆", "3. Зажми и веди пальцем", "Коснись тёмной клетки или зажми палец и плавно веди по таким же цифрам — они закрасятся сами!")
+                    )
+                    for ((emoji, heading, desc) in steps) {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = panelBtnBg,
+                            border = BorderStroke(1.2.dp, CraftPalette.ink(darkMode).copy(alpha = 0.22f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(emoji, fontSize = 26.sp)
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(heading, fontSize = 14.sp, fontWeight = FontWeight.Black, color = panelTextCol)
+                                    Text(desc, fontSize = 12.sp, color = panelTextCol.copy(alpha = 0.82f), lineHeight = 16.sp)
+                                }
+                            }
+                        }
+                    }
+                    Button(
+                        onClick = {
+                            repo.setTutorialSeen(true)
+                            showTutorial = false
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = CraftPalette.Berry,
+                            contentColor = if (darkMode) Color(0xFF1D1514) else Color.White
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Понятно, поехали!", fontSize = 14.sp, fontWeight = FontWeight.Black)
+                    }
+                }
+            }
+        }
+    }
+
+    // Booster / Spell explanation dialog (tapping "i" or any empty spell)
+    if (showBoosterInfo) {
+        Dialog(onDismissRequest = { showBoosterInfo = false }) {
+            Surface(
+                shape = RoundedCornerShape(26.dp),
+                color = panelBg,
+                border = BorderStroke(2.dp, CraftPalette.Berry.copy(alpha = 0.75f)),
+                shadowElevation = 14.dp
+            ) {
+                Column(
+                    modifier = Modifier
+                        .verticalScroll(rememberScrollState())
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "✨ Помощники (спеллы)",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Black,
+                        color = panelTextCol
+                    )
+                    val spells = listOf(
+                        Triple("💣", "Бомба (${boosters.bomb} шт.)", "Закрашивает сразу квадрат 5×5 вокруг места нажатия."),
+                        Triple("✨", "Волшебная палочка (${boosters.wand} шт.)", "Мгновенно заливает всю соседнюю область одного цвета."),
+                        Triple("🔍", "Лупа-подсказка (${boosters.hint} шт.)", "Находит и приближает оставшуюся незакрашенную клетку.")
+                    )
+                    for ((emoji, title, desc) in spells) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = panelBtnBg,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(emoji, fontSize = 22.sp)
+                                Column {
+                                    Text(title, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, color = panelTextCol)
+                                    Text(desc, fontSize = 11.5.sp, color = panelTextCol.copy(alpha = 0.8f), lineHeight = 15.sp)
+                                }
+                            }
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = CraftPalette.Berry.copy(alpha = if (darkMode) 0.18f else 0.12f),
+                        border = BorderStroke(1.2.dp, CraftPalette.Berry.copy(alpha = 0.5f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("🎁 Где брать спеллы бесплатно?", fontSize = 13.sp, fontWeight = FontWeight.Black, color = CraftPalette.Berry)
+                            Text(
+                                "• Раскрась «Картинку дня» в текущую дату во вкладке «Ежедневно» → сразу +1 💣, +1 ✨ и +1 🔍!\n• Также спеллы и опыт даются за ежедневную серию и достижения.",
+                                fontSize = 12.sp,
+                                color = panelTextCol,
+                                lineHeight = 16.sp
+                            )
+                        }
+                    }
+                    Button(
+                        onClick = { showBoosterInfo = false },
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = CraftPalette.Berry,
+                            contentColor = if (darkMode) Color(0xFF1D1514) else Color.White
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Отлично!", fontSize = 14.sp, fontWeight = FontWeight.Black)
                     }
                 }
             }
